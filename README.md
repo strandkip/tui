@@ -50,6 +50,25 @@ Any 16 to 1024 bytes will do, in a file that only you can read:
 Keep it. A new key gives every address a new pseudonym, and anybody
 with the key can confirm a guess at what a pseudonym stands for.
 
+## Crypto-PAn
+
+The `-i` option uses the Crypto-PAn scheme for prefix-preserving IP
+address anonymisation, described in:
+
+> Jun Xu, Jinliang Fan, Mostafa H. Ammar and Sue B. Moon,
+> "Prefix-Preserving IP Address Anonymization: Measurement-based
+> Security Evaluation and a New Cryptography-based Scheme",
+> Proceedings of the 10th IEEE International Conference on Network
+> Protocols (ICNP 2002), Paris, November 2002.
+
+tui's implementation is a clean-room one, written from that paper
+alone, on top of libcrypto's AES. It is not derived from any other
+implementation of Crypto-PAn, several of which are under other
+licences: ISI's cryptopANT, for example, is GPL-2.0-only. Of
+cryptopANT, only the licence notice at the top of its source was read,
+to find out what its licence was. tui's output is not meant to match
+that of any other implementation.
+
 ## Licence
 
 ISC; see [LICENSE](LICENSE). The code and the word lists were written

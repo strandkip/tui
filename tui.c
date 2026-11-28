@@ -794,8 +794,13 @@ dobare(const char *d, size_t dlen)
 }
 
 /*
- * IP addresses, with -i, by Crypto-PAn: J. Xu, J. Fan, M. Ammar and
- * S. Moon, "Prefix-preserving IP address anonymization", ICNP 2002.
+ * IP addresses, with -i, by Crypto-PAn, as described in J. Xu, J. Fan,
+ * M. H. Ammar and S. B. Moon, "Prefix-Preserving IP Address
+ * Anonymization: Measurement-based Security Evaluation and a New
+ * Cryptography-based Scheme", ICNP 2002. This is a clean-room
+ * implementation written from the paper alone, and is not derived
+ * from any other implementation; see README.md.
+ *
  * Bit i of the output is bit i of the input exclusive-ored with the
  * first bit of AES of a block holding the first i input bits followed
  * by a secret pad, so two addresses that share their first n bits come
