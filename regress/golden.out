@@ -1,0 +1,19 @@
+Return-Path: <alan.meringue@zither-veranda.cutlass-compass-porridge.example.com>
+From: "Bob de Vries" <jules.tunnel@chocolate-bun-adze.example.com>
+To: eliza.engine@chocolate-bun-adze.example.com, ahmed.rowan@lavender-vestibule.chocolate-bun-adze.example.com
+Cc: raymond.dulse@rake-clover-ballad.example.com
+Subject: Report domain: chocolate-bun-adze.example.com Submitter: rake-clover-ballad.example.com
+
+<record>
+  <row>
+    <source_ip>192.0.2.1</source_ip>
+    <policy_evaluated><dkim>pass</dkim></policy_evaluated>
+  </row>
+  <identifiers><header_from>chocolate-bun-adze.example.com</header_from></identifiers>
+  <auth_results>
+    <dkim><domain>chocolate-bun-adze.example.com</domain><selector>s1</selector></dkim>
+    <spf><domain>velvet-boot.chocolate-bun-adze.example.com</domain></spf>
+  </auth_results>
+</record>
+TXT record at _dmarc.chocolate-bun-adze.example.com: v=DMARC1; p=none; rua=mailto:effie.latch@chocolate-bun-adze.example.com
+Untouched: joe@example.com, 1.2.3.4, tui.c, e.g. this.

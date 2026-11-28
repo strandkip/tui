@@ -1,0 +1,180 @@
+.\"	Copyright (c) 2026 Joe Abley
+.\"
+.\"	Permission to use, copy, modify, and distribute this software for any
+.\"	purpose with or without fee is hereby granted, provided that the above
+.\"	copyright notice and this permission notice appear in all copies.
+.\"
+.\"	THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\"	WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\"	MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\"	ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\"	WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\"	ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\"	OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: November 28 2026 $
+.Dt TUI 1
+.Os
+.Sh NAME
+.Nm tui
+.Nd replace email addresses and domain names with consistent pseudonyms
+.Sh SYNOPSIS
+.Nm tui
+.Op Fl cd
+.Op Fl K Ar keepfile
+.Fl k Ar keyfile
+.Op Fl s Ar suffix
+.Op Ar
+.Sh DESCRIPTION
+.Nm
+copies each
+.Ar file ,
+or the standard input if none is given, to the standard output,
+replacing every email address with a readable pseudonym under a name
+reserved by RFC 2606, such as
+.Ql alice.spaghetti@kettle-otter-bramble.example.com .
+A
+.Ar file
+of
+.Sq -
+means the standard input.
+.Pp
+The same address always gives the same pseudonym, for as long as the
+key stays the same, so that repeat uses of an address can still be
+seen.
+Each pseudonym is chosen by an HMAC-SHA256 of the address, keyed with
+the contents of
+.Ar keyfile .
+Without the key, there is no way to tell what a pseudonym stands for,
+even by guessing.
+.Pp
+Domains and local parts are mapped separately.
+Addresses at the same domain get pseudonyms at the same pseudonymous
+domain, and a domain under another stays under that one's pseudonym,
+so
+.Ql mail.example-corp.nl
+becomes a name under the pseudonym of
+.Ql example-corp.nl .
+The last two labels of a name are mapped together, as three nouns;
+each label to their left becomes two nouns.
+Labels starting with an underscore, such as
+.Ql _dmarc ,
+are kept as they are.
+The local part becomes a given name and a noun.
+Domain names and, unless
+.Fl c
+is given, local parts are compared without regard to case.
+Pseudonyms are always in lower case.
+.Pp
+Addresses at names that RFC 2606 reserves
+.Pq Ql example , Ql test , Ql invalid , Ql localhost ,
+and
+.Ql example.com ,
+.Ql example.net
+and
+.Ql example.org
+and names under them, are left alone, so running
+.Nm
+over its own output changes nothing.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl c
+Treat local parts as case-sensitive, as RFC 5321 allows, so that
+.Ql Bob@example-corp.nl
+and
+.Ql bob@example-corp.nl
+get different pseudonyms.
+.It Fl d
+Replace bare domain names too, not only those in addresses.
+Any word of two or more dot-separated labels that ends in a label of
+two or more letters is taken for a domain name, so
+.Ql tui.c
+and
+.Ql 192.0.2.1
+are left alone but some file names may not be.
+Use
+.Fl K
+to keep those.
+.It Fl K Ar keepfile
+Leave alone the names listed in
+.Ar keepfile ,
+one to a line.
+A domain name keeps itself and every name and address under it; an
+address keeps only itself.
+Blank lines are ignored, as is anything from a
+.Sq #
+to the end of a line.
+.It Fl k Ar keyfile
+Key the HMAC with the contents of
+.Ar keyfile ,
+which must be a regular file of between 16 and 1024 bytes, not
+accessible by its group or by others.
+Its whole contents are the key, trailing newline and all.
+This option is required.
+.It Fl s Ar suffix
+Put pseudonymous domains under
+.Ar suffix
+rather than
+.Ql example.com .
+It must be one of the names reserved by RFC 2606, or a name under one.
+.El
+.Ss What counts as an address
+.Nm
+looks for a local part of letters, digits and the characters
+.Ql \&._%+=-
+followed by
+.Sq @
+and a domain name of at least two labels of letters, digits and
+hyphens, the last of them two or more letters long.
+That is deliberately less than RFC 5322 allows, so that punctuation
+around an address in running text is not taken as part of it.
+Quoted local parts, address literals and internationalised names are
+not recognised, and are left as they are.
+.Ss Collisions
+Two different names may, rarely, hash to the same pseudonym.
+.Nm
+notices when that happens within one run, gives the second name a
+pseudonym with eight hexadecimal digits from the HMAC added to it, and
+says so on the standard error.
+Which of the two gets the plain pseudonym depends on which is seen
+first, so process a whole corpus in one run where collisions matter.
+.Sh EXIT STATUS
+.Ex -std
+.Sh EXAMPLES
+Make a key:
+.Bd -literal -offset indent
+$ (umask 077 && openssl rand 32 > ~/.tui.key)
+.Ed
+.Pp
+Replace the addresses and domain names in a DMARC report, keeping the
+reporting organisations:
+.Bd -literal -offset indent
+$ cat keep
+google.com
+outlook.com
+$ tui -d -K keep -k ~/.tui.key report.xml > report-anon.xml
+.Ed
+.Sh SEE ALSO
+.Xr openssl 1
+.Rs
+.%A D. Eastlake 3rd
+.%A A. Panitz
+.%T Reserved Top Level DNS Names
+.%R RFC 2606
+.%D June 1999
+.Re
+.Sh AUTHORS
+.An Joe Abley ,
+with most of the code written by an AI model.
+.Sh CAVEATS
+Changing the key, or the word lists built into
+.Nm ,
+changes every pseudonym.
+Anybody with the key can confirm a guess at what a pseudonym stands
+for, so keep it as carefully as the addresses themselves.
+.Pp
+IP addresses are not touched.
+.Pp
+Pseudonymous domains can be longer than the DNS allows, which does not
+matter for text but may for software that checks.

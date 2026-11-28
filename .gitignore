@@ -1,0 +1,6 @@
+tui
+*.o
+words.c
+*.tmp
+regress/tui-tiny
+regress/tiny.c

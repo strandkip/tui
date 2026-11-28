@@ -1,0 +1,19 @@
+Return-Path: <bounces+12345=bob=example-corp.nl@sender.example-mailer.net>
+From: "Bob de Vries" <Bob.de.Vries@Example-Corp.NL>
+To: alice@example-corp.nl, carol@mail.example-corp.nl
+Cc: dmarc-reports@google.com
+Subject: Report domain: example-corp.nl Submitter: google.com
+
+<record>
+  <row>
+    <source_ip>192.0.2.1</source_ip>
+    <policy_evaluated><dkim>pass</dkim></policy_evaluated>
+  </row>
+  <identifiers><header_from>example-corp.nl</header_from></identifiers>
+  <auth_results>
+    <dkim><domain>example-corp.nl</domain><selector>s1</selector></dkim>
+    <spf><domain>bounce.example-corp.nl</domain></spf>
+  </auth_results>
+</record>
+TXT record at _dmarc.example-corp.nl: v=DMARC1; p=none; rua=mailto:dmarc@example-corp.nl
+Untouched: joe@example.com, 1.2.3.4, tui.c, e.g. this.

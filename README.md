@@ -1,0 +1,50 @@
+# tui
+
+tui replaces the email addresses, and optionally the domain names, in
+text with readable pseudonyms under names that RFC 2606 reserves:
+
+    $ echo 'From: Bob <bob@example-corp.nl>' | tui -k ~/.tui.key
+    From: Bob <reuben.sail@chocolate-bun-adze.example.com>
+
+Your pseudonyms will differ from these: they depend on the key.
+
+The same address always gets the same pseudonym, so a corpus can be
+shared without the addresses in it while still showing which messages
+came from whom. Pseudonyms are chosen by an HMAC keyed with a secret
+that never leaves your machine, so nobody can work back from them by
+guessing. Addresses at the same domain stay at the same pseudonymous
+domain, and subdomains stay under their parent's pseudonym, so the
+structure that matters for things like DMARC alignment survives.
+
+The tūī is a New Zealand bird that does a fine impression of others
+without being any of them.
+
+See the manual page, [tui.1](tui.1), for the details, and
+[docs/decisions](docs/decisions/) for why it works as it does.
+
+## Building
+
+tui is C, and needs only libcrypto: LibreSSL in OpenBSD's base system,
+or OpenSSL elsewhere.
+
+    make
+    make test
+    make install    # to /usr/local; set PREFIX to change it
+
+The Makefile is POSIX make, and the tests are POSIX sh. They run on
+Linux and OpenBSD. On OpenBSD, tui runs under pledge(2) and unveil(2).
+
+## Making a key
+
+Any 16 to 1024 bytes will do, in a file that only you can read:
+
+    (umask 077 && openssl rand 32 > ~/.tui.key)
+
+Keep it. A new key gives every address a new pseudonym, and anybody
+with the key can confirm a guess at what a pseudonym stands for.
+
+## Licence
+
+ISC; see [LICENSE](LICENSE). The code and the word lists were written
+mostly with an AI model. It is not settled whether copyright applies to
+such code; where it does, these are the terms.

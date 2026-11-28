@@ -1,0 +1,650 @@
+/*
+ * Copyright (c) 2026 Joe Abley
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * tui: replace email addresses and domain names in text with consistent,
+ * readable pseudonyms under names reserved by RFC 2606.
+ */
+
+#include <sys/types.h>
+#include <sys/stat.h>
+
+#include <ctype.h>
+#include <err.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+
+#include "words.h"
+
+#ifndef __OpenBSD__
+#define pledge(promises, execpromises)	0
+#define unveil(path, permissions)	0
+#endif
+
+#define KEY_MIN		16	/* bytes */
+#define KEY_MAX		1024
+#define LOCAL_MAX	64	/* RFC 5321 */
+#define DOMAIN_MAX	253
+#define LABEL_MAX	63
+#define LABELS_MAX	127
+#define NAME_MAX_	1024	/* longest pseudonym we build */
+#define NBUCKETS	65536
+
+struct entry {
+	struct entry	*next;
+	char		*name;
+	char		*value;
+};
+
+static struct entry	*claimed[NBUCKETS];	/* pseudonym -> original */
+static struct entry	*kept[NBUCKETS];	/* names to leave alone */
+
+static unsigned char	 key[KEY_MAX + 1];
+static size_t		 keylen;
+static int		 cflag;		/* local parts are case-sensitive */
+static int		 dflag;		/* rewrite bare domain names too */
+static char		 base[DOMAIN_MAX + 1] = "example.com";
+
+static const char *const reserved[] = {
+	"example", "test", "invalid", "localhost",
+	"example.com", "example.net", "example.org",
+};
+
+static void		 usage(void);
+static void		 readkey(int, const char *);
+static void		 readkeep(FILE *, const char *);
+static unsigned int	 hash(const char *);
+static const char	*lookup(struct entry **, const char *);
+static void		 insert(struct entry **, const char *, const char *);
+static int		 claim(const char *, const char *);
+static int		 suffixin(const char *, int);
+static void		 lower(char *);
+static void		 mac(int, const char *, const char *,
+			    unsigned char [32]);
+static uint64_t		 be64(const unsigned char *);
+static int		 mapdomain(const char *, char *, size_t);
+static void		 maplocal(const char *, const char *, const char *,
+			    char *, size_t);
+static int		 islocalc(int);
+static int		 islabelc(int, int);
+static size_t		 domainlen(const char *, size_t, int);
+static int		 validlocal(const char *, size_t);
+static void		 doaddress(const char *, size_t, const char *, size_t);
+static void		 dobare(const char *, size_t);
+static void		 dorun(const char *, size_t);
+static void		 doline(const char *, size_t);
+static void		 dofile(FILE *, const char *);
+
+static void
+usage(void)
+{
+	fprintf(stderr, "usage: tui [-cd] [-K keepfile] -k keyfile "
+	    "[-s suffix] [file ...]\n");
+	exit(1);
+}
+
+int
+main(int argc, char *argv[])
+{
+	FILE		**fps;
+	FILE		*kfp = NULL;
+	const char	*keyfile = NULL, *keepfile = NULL;
+	int		 ch, i, kfd;
+
+	if (pledge("stdio rpath unveil", NULL) == -1)
+		err(1, "pledge");
+
+	while ((ch = getopt(argc, argv, "cdK:k:s:")) != -1) {
+		switch (ch) {
+		case 'c':
+			cflag = 1;
+			break;
+		case 'd':
+			dflag = 1;
+			break;
+		case 'K':
+			keepfile = optarg;
+			break;
+		case 'k':
+			keyfile = optarg;
+			break;
+		case 's':
+			if (strlen(optarg) > DOMAIN_MAX)
+				errx(1, "suffix too long");
+			strlcpy(base, optarg, sizeof(base));
+			lower(base);
+			if (!suffixin(base, 0))
+				errx(1, "%s: suffix must be a name reserved "
+				    "by RFC 2606", optarg);
+			break;
+		default:
+			usage();
+		}
+	}
+	argc -= optind;
+	argv += optind;
+
+	if (keyfile == NULL)
+		usage();
+
+	if (unveil(keyfile, "r") == -1)
+		err(1, "unveil %s", keyfile);
+	if (keepfile != NULL && unveil(keepfile, "r") == -1)
+		err(1, "unveil %s", keepfile);
+	for (i = 0; i < argc; i++)
+		if (strcmp(argv[i], "-") != 0 && unveil(argv[i], "r") == -1)
+			err(1, "unveil %s", argv[i]);
+	if (pledge("stdio rpath", NULL) == -1)
+		err(1, "pledge");
+
+	if ((kfd = open(keyfile, O_RDONLY)) == -1)
+		err(1, "%s", keyfile);
+	readkey(kfd, keyfile);
+	close(kfd);
+
+	if (keepfile != NULL) {
+		if ((kfp = fopen(keepfile, "r")) == NULL)
+			err(1, "%s", keepfile);
+		readkeep(kfp, keepfile);
+		fclose(kfp);
+	}
+
+	if ((fps = calloc(argc + 1, sizeof(*fps))) == NULL)
+		err(1, NULL);
+	for (i = 0; i < argc; i++) {
+		if (strcmp(argv[i], "-") == 0)
+			fps[i] = stdin;
+		else if ((fps[i] = fopen(argv[i], "r")) == NULL)
+			err(1, "%s", argv[i]);
+	}
+
+	if (pledge("stdio", NULL) == -1)
+		err(1, "pledge");
+
+	if (argc == 0)
+		dofile(stdin, "stdin");
+	for (i = 0; i < argc; i++) {
+		dofile(fps[i], argv[i]);
+		if (fps[i] != stdin)
+			fclose(fps[i]);
+	}
+	free(fps);
+
+	if (fflush(stdout) == EOF || ferror(stdout))
+		err(1, "stdout");
+	return 0;
+}
+
+/*
+ * The key is any bytes at all, read whole. It must not be readable by
+ * anyone but its owner: whoever has it can confirm a guess at what any
+ * pseudonym stands for.
+ */
+static void
+readkey(int fd, const char *path)
+{
+	struct stat	 sb;
+	ssize_t		 n;
+
+	if (fstat(fd, &sb) == -1)
+		err(1, "%s", path);
+	if (!S_ISREG(sb.st_mode))
+		errx(1, "%s: key is not a regular file", path);
+	if (sb.st_mode & (S_IRWXG | S_IRWXO))
+		errx(1, "%s: key must not be accessible by group or others",
+		    path);
+	while (keylen < sizeof(key)) {
+		n = read(fd, key + keylen, sizeof(key) - keylen);
+		if (n == -1)
+			err(1, "%s", path);
+		if (n == 0)
+			break;
+		keylen += n;
+	}
+	if (keylen > KEY_MAX)
+		errx(1, "%s: key longer than %d bytes", path, KEY_MAX);
+	if (keylen < KEY_MIN)
+		errx(1, "%s: key shorter than %d bytes", path, KEY_MIN);
+}
+
+/*
+ * One domain or address per line. A domain keeps itself and every name
+ * under it; an address keeps only itself. # starts a comment.
+ */
+static void
+readkeep(FILE *fp, const char *path)
+{
+	char	*line = NULL, *p, *q;
+	size_t	 linesize = 0;
+	ssize_t	 linelen;
+
+	while ((linelen = getline(&line, &linesize, fp)) != -1) {
+		if ((p = strchr(line, '#')) != NULL)
+			*p = '\0';
+		for (p = line; *p == ' ' || *p == '\t'; p++)
+			continue;
+		for (q = p + strlen(p); q > p && isspace((unsigned char)q[-1]);
+		    q--)
+			continue;
+		*q = '\0';
+		if (q > p && q[-1] == '.')
+			*--q = '\0';
+		if (*p == '\0')
+			continue;
+		lower(p);
+		if (lookup(kept, p) == NULL)
+			insert(kept, p, "");
+	}
+	free(line);
+	if (ferror(fp))
+		err(1, "%s", path);
+}
+
+static unsigned int
+hash(const char *s)
+{
+	uint32_t	h = 2166136261U;	/* FNV-1a */
+
+	while (*s != '\0') {
+		h ^= (unsigned char)*s++;
+		h *= 16777619U;
+	}
+	return h % NBUCKETS;
+}
+
+static const char *
+lookup(struct entry **t, const char *name)
+{
+	struct entry	*e;
+
+	for (e = t[hash(name)]; e != NULL; e = e->next)
+		if (strcmp(e->name, name) == 0)
+			return e->value;
+	return NULL;
+}
+
+static void
+insert(struct entry **t, const char *name, const char *value)
+{
+	struct entry	*e;
+	unsigned int	 h = hash(name);
+
+	if ((e = malloc(sizeof(*e))) == NULL ||
+	    (e->name = strdup(name)) == NULL ||
+	    (e->value = strdup(value)) == NULL)
+		err(1, NULL);
+	e->next = t[h];
+	t[h] = e;
+}
+
+/*
+ * Take pseudonym for original, unless something else already has it.
+ * Returns 0 on success, -1 if it belongs to another original.
+ */
+static int
+claim(const char *pseudonym, const char *original)
+{
+	const char	*owner;
+
+	if ((owner = lookup(claimed, pseudonym)) != NULL)
+		return strcmp(owner, original) == 0 ? 0 : -1;
+	insert(claimed, pseudonym, original);
+	return 0;
+}
+
+/*
+ * Is name, or any domain it is under, in the keep list (which != 0) or
+ * reserved by RFC 2606 (which == 0)?
+ */
+static int
+suffixin(const char *name, int which)
+{
+	const char	*p;
+	size_t		 i;
+
+	for (p = name; p != NULL; p = (p = strchr(p, '.')) ? p + 1 : NULL) {
+		if (which) {
+			if (lookup(kept, p) != NULL)
+				return 1;
+		} else {
+			for (i = 0; i < sizeof(reserved) / sizeof(reserved[0]);
+			    i++)
+				if (strcmp(p, reserved[i]) == 0)
+					return 1;
+		}
+	}
+	return 0;
+}
+
+static void
+lower(char *s)
+{
+	for (; *s != '\0'; s++)
+		*s = tolower((unsigned char)*s);
+}
+
+/*
+ * HMAC-SHA256 over a tag byte and two strings, each ended by a NUL so
+ * that no two different inputs give the same message.
+ */
+static void
+mac(int tag, const char *a, const char *b, unsigned char md[32])
+{
+	unsigned char	 msg[1 + DOMAIN_MAX + 1 + DOMAIN_MAX + 1 + LOCAL_MAX];
+	unsigned int	 mdlen;
+	size_t		 alen = strlen(a), blen = strlen(b);
+
+	if (alen + blen + 3 > sizeof(msg))
+		errx(1, "name too long");
+	msg[0] = tag;
+	memcpy(msg + 1, a, alen + 1);
+	memcpy(msg + 2 + alen, b, blen + 1);
+	if (HMAC(EVP_sha256(), key, keylen, msg, alen + blen + 3, md,
+	    &mdlen) == NULL || mdlen != 32)
+		errx(1, "HMAC failed");
+}
+
+static uint64_t
+be64(const unsigned char *p)
+{
+	uint64_t	v = 0;
+	int		i;
+
+	for (i = 0; i < 8; i++)
+		v = v << 8 | p[i];
+	return v;
+}
+
+/*
+ * Map a lower-case domain name so that names under the same domain stay
+ * under the same pseudonym. The last two labels are taken together, as
+ * a rough stand-in for the registered domain, and become three nouns;
+ * each label to their left becomes two nouns. Each is chosen by the
+ * HMAC of that label and everything to its right. Labels starting with
+ * an underscore, such as _dmarc, name protocols rather than anybody,
+ * and are kept as they are.
+ */
+static int
+mapdomain(const char *domain, char *out, size_t outsize)
+{
+	const char	*label[LABELS_MAX];
+	char		 parent[NAME_MAX_], cand[NAME_MAX_], word[NAME_MAX_];
+	unsigned char	 md[32];
+	size_t		 n = 0, len;
+	const char	*p;
+	int		 i;
+
+	for (p = domain; p != NULL && n < LABELS_MAX;
+	    p = (p = strchr(p, '.')) ? p + 1 : NULL)
+		label[n++] = p;
+	if (p != NULL)
+		errx(1, "too many labels");
+	if (n < 2)
+		errx(1, "%s: not a domain name", domain);
+
+	strlcpy(parent, base, sizeof(parent));
+	for (i = n - 2; i >= 0; i--) {
+		if (i < (int)n - 2 && label[i][0] == '_') {
+			len = strcspn(label[i], ".");
+			if (snprintf(cand, sizeof(cand), "%.*s.%s", (int)len,
+			    label[i], parent) >= (int)sizeof(cand))
+				errx(1, "name too long");
+			strlcpy(parent, cand, sizeof(parent));
+			continue;
+		}
+		mac('d', label[i], "", md);
+		if (i == (int)n - 2)
+			snprintf(word, sizeof(word), "%s-%s-%s",
+			    nouns[be64(md) % nnouns],
+			    nouns[be64(md + 8) % nnouns],
+			    nouns[be64(md + 16) % nnouns]);
+		else
+			snprintf(word, sizeof(word), "%s-%s",
+			    nouns[be64(md) % nnouns],
+			    nouns[be64(md + 8) % nnouns]);
+		if (snprintf(cand, sizeof(cand), "%s.%s", word, parent) >=
+		    (int)sizeof(cand))
+			errx(1, "name too long");
+		if (claim(cand, label[i]) == -1) {
+			warnx("pseudonym collision at %s; adding a suffix",
+			    cand);
+			if (snprintf(cand, sizeof(cand), "%s-%02x%02x%02x%02x.%s",
+			    word, md[24], md[25], md[26], md[27], parent) >=
+			    (int)sizeof(cand))
+				errx(1, "name too long");
+			if (claim(cand, label[i]) == -1)
+				errx(1, "pseudonym collision at %s", cand);
+		}
+		strlcpy(parent, cand, sizeof(parent));
+	}
+	if (strlcpy(out, parent, outsize) >= outsize)
+		errx(1, "name too long");
+	return 0;
+}
+
+/*
+ * Map a local part to a given name and a noun, chosen by the HMAC of
+ * the local part and its real domain, so that the same mailbox name at
+ * two domains gives two different pseudonyms.
+ */
+static void
+maplocal(const char *local, const char *domain, const char *pdomain,
+    char *out, size_t outsize)
+{
+	char		 orig[LOCAL_MAX + 1 + DOMAIN_MAX + 1];
+	char		 word[NAME_MAX_];
+	unsigned char	 md[32];
+
+	mac('l', local, domain, md);
+	snprintf(orig, sizeof(orig), "%s@%s", local, domain);
+	snprintf(word, sizeof(word), "%s.%s", names[be64(md) % nnames],
+	    nouns[be64(md + 8) % nnouns]);
+	if (snprintf(out, outsize, "%s@%s", word, pdomain) >= (int)outsize)
+		errx(1, "name too long");
+	if (claim(out, orig) == -1) {
+		warnx("pseudonym collision at %s; adding a suffix", out);
+		if (snprintf(out, outsize, "%s.%02x%02x%02x%02x@%s", word,
+		    md[24], md[25], md[26], md[27], pdomain) >= (int)outsize)
+			errx(1, "name too long");
+		if (claim(out, orig) == -1)
+			errx(1, "pseudonym collision at %s", out);
+	}
+}
+
+/*
+ * Characters that may make up a local part, deliberately fewer than RFC
+ * 5322 allows, so that punctuation around an address in running text is
+ * not taken for part of it. They include every character of a domain
+ * name, so one run of them covers both.
+ */
+static int
+islocalc(int c)
+{
+	return isalnum(c) || (c != '\0' && strchr("._%+=-", c) != NULL);
+}
+
+static int
+islabelc(int c, int bare)
+{
+	return isalnum(c) || c == '-' || (bare && c == '_');
+}
+
+/*
+ * Return the length of the domain name at the start of s, or 0 if there
+ * is none: at least two labels of letters, digits and hyphens (and
+ * underscores, if bare), no label starting or ending with a hyphen, and
+ * a last label of two or more letters, which rules out IP addresses,
+ * version numbers and "e.g".
+ */
+static size_t
+domainlen(const char *s, size_t len, int bare)
+{
+	size_t	 i = 0, start, end = 0, lstart = 0, nlabels = 0, j;
+
+	for (;;) {
+		start = i;
+		while (i < len && islabelc((unsigned char)s[i], bare))
+			i++;
+		if (i == start || i - start > LABEL_MAX || s[start] == '-' ||
+		    s[i - 1] == '-')
+			break;
+		nlabels++;
+		end = i;
+		lstart = start;
+		if (i + 1 < len && s[i] == '.' &&
+		    islabelc((unsigned char)s[i + 1], bare))
+			i++;
+		else
+			break;
+	}
+	if (nlabels < 2 || end > DOMAIN_MAX || end - lstart < 2)
+		return 0;
+	for (j = lstart; j < end; j++)
+		if (!isalpha((unsigned char)s[j]))
+			return 0;
+	return end;
+}
+
+static int
+validlocal(const char *s, size_t len)
+{
+	size_t	 i;
+
+	if (len == 0 || len > LOCAL_MAX || s[0] == '.' || s[len - 1] == '.')
+		return 0;
+	for (i = 1; i < len; i++)
+		if (s[i] == '.' && s[i - 1] == '.')
+			return 0;
+	return 1;
+}
+
+static void
+doaddress(const char *l, size_t llen, const char *d, size_t dlen)
+{
+	char	 local[LOCAL_MAX + 1], domain[DOMAIN_MAX + 1];
+	char	 addr[LOCAL_MAX + 1 + DOMAIN_MAX + 1];
+	char	 pdomain[NAME_MAX_], out[NAME_MAX_];
+
+	memcpy(local, l, llen);
+	local[llen] = '\0';
+	memcpy(domain, d, dlen);
+	domain[dlen] = '\0';
+	lower(domain);
+	snprintf(addr, sizeof(addr), "%s@%s", local, domain);
+	lower(addr);
+	if (!cflag)
+		lower(local);
+
+	if (suffixin(domain, 0) || suffixin(domain, 1) ||
+	    lookup(kept, addr) != NULL) {
+		fwrite(l, 1, llen, stdout);
+		putchar('@');
+		fwrite(d, 1, dlen, stdout);
+		return;
+	}
+	mapdomain(domain, pdomain, sizeof(pdomain));
+	maplocal(local, domain, pdomain, out, sizeof(out));
+	fputs(out, stdout);
+}
+
+static void
+dobare(const char *d, size_t dlen)
+{
+	char	 domain[DOMAIN_MAX + 1], out[NAME_MAX_];
+
+	memcpy(domain, d, dlen);
+	domain[dlen] = '\0';
+	lower(domain);
+	if (suffixin(domain, 0) || suffixin(domain, 1)) {
+		fwrite(d, 1, dlen, stdout);
+		return;
+	}
+	mapdomain(domain, out, sizeof(out));
+	fputs(out, stdout);
+}
+
+/*
+ * A run of local-part characters not followed by an address: with -d,
+ * rewrite it if, less any dots at either end, it is a domain name.
+ */
+static void
+dorun(const char *s, size_t len)
+{
+	size_t	 a = 0, b = len;
+
+	if (dflag) {
+		while (a < b && s[a] == '.')
+			a++;
+		while (b > a && s[b - 1] == '.')
+			b--;
+		if (b > a && domainlen(s + a, b - a, 1) == b - a) {
+			fwrite(s, 1, a, stdout);
+			dobare(s + a, b - a);
+			fwrite(s + b, 1, len - b, stdout);
+			return;
+		}
+	}
+	fwrite(s, 1, len, stdout);
+}
+
+static void
+doline(const char *s, size_t len)
+{
+	size_t	 i = 0, j, a, dlen;
+
+	while (i < len) {
+		if (!islocalc((unsigned char)s[i])) {
+			putchar(s[i++]);
+			continue;
+		}
+		for (j = i; j < len && islocalc((unsigned char)s[j]); j++)
+			continue;
+		if (j < len && s[j] == '@') {
+			for (a = i; a < j && s[a] == '.'; a++)
+				continue;
+			dlen = domainlen(s + j + 1, len - j - 1, 0);
+			if (dlen > 0 && validlocal(s + a, j - a)) {
+				fwrite(s + i, 1, a - i, stdout);
+				doaddress(s + a, j - a, s + j + 1, dlen);
+				i = j + 1 + dlen;
+				continue;
+			}
+		}
+		dorun(s + i, j - i);
+		i = j;
+	}
+}
+
+static void
+dofile(FILE *fp, const char *path)
+{
+	char	*line = NULL;
+	size_t	 linesize = 0;
+	ssize_t	 linelen;
+
+	while ((linelen = getline(&line, &linesize, fp)) != -1)
+		doline(line, linelen);
+	free(line);
+	if (ferror(fp))
+		err(1, "%s", path);
+}
