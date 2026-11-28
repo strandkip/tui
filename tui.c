@@ -63,6 +63,7 @@ struct entry {
 
 static struct entry	*claimed[NBUCKETS];	/* pseudonym -> original */
 static struct entry	*kept[NBUCKETS];	/* names to leave alone */
+static struct entry	*words[NBUCKETS];	/* words to replace, with -W */
 
 static unsigned char	 key[KEY_MAX + 1];
 static size_t		 keylen;
@@ -70,6 +71,7 @@ static int		 cflag;		/* local parts are case-sensitive */
 static int		 dflag;		/* rewrite bare domain names too */
 static int		 iflag;		/* rewrite IP addresses too */
 static int		 nflag;		/* rewrite display names too */
+static int		 wflag;		/* replace listed words too */
 static char		*obuf;		/* output for the current line */
 static size_t		 olen, ocap;
 static EVP_CIPHER_CTX	*aes;
@@ -111,6 +113,9 @@ static void		 rename_phrase(size_t, const char *);
 static size_t		 rename_comment(const char *, size_t, const char *);
 static void		 dobare(const char *, size_t);
 static void		 dorun(const char *, size_t);
+static void		 emitwords(const char *, size_t);
+static size_t		 numerictail(const char *, size_t);
+static void		 readwords(FILE *, const char *);
 static void		 doline(const char *, size_t);
 static void		 dofile(FILE *, const char *);
 static void		 ipinit(void);
@@ -127,7 +132,7 @@ static void
 usage(void)
 {
 	fprintf(stderr, "usage: tui [-cdin] [-K keepfile] -k keyfile "
-	    "[-s suffix] [file ...]\n");
+	    "[-s suffix] [-W wordfile] [file ...]\n");
 	exit(1);
 }
 
@@ -136,13 +141,13 @@ main(int argc, char *argv[])
 {
 	FILE		**fps;
 	FILE		*kfp = NULL;
-	const char	*keyfile = NULL, *keepfile = NULL;
+	const char	*keyfile = NULL, *keepfile = NULL, *wordfile = NULL;
 	int		 ch, i, kfd;
 
 	if (pledge("stdio rpath unveil", NULL) == -1)
 		err(1, "pledge");
 
-	while ((ch = getopt(argc, argv, "cdinK:k:s:")) != -1) {
+	while ((ch = getopt(argc, argv, "cdinK:k:s:W:")) != -1) {
 		switch (ch) {
 		case 'c':
 			cflag = 1;
@@ -155,6 +160,10 @@ main(int argc, char *argv[])
 			break;
 		case 'n':
 			nflag = 1;
+			break;
+		case 'W':
+			wordfile = optarg;
+			wflag = 1;
 			break;
 		case 'K':
 			keepfile = optarg;
@@ -185,6 +194,8 @@ main(int argc, char *argv[])
 		err(1, "unveil %s", keyfile);
 	if (keepfile != NULL && unveil(keepfile, "r") == -1)
 		err(1, "unveil %s", keepfile);
+	if (wordfile != NULL && unveil(wordfile, "r") == -1)
+		err(1, "unveil %s", wordfile);
 	for (i = 0; i < argc; i++)
 		if (strcmp(argv[i], "-") != 0 && unveil(argv[i], "r") == -1)
 			err(1, "unveil %s", argv[i]);
@@ -200,6 +211,12 @@ main(int argc, char *argv[])
 		if ((kfp = fopen(keepfile, "r")) == NULL)
 			err(1, "%s", keepfile);
 		readkeep(kfp, keepfile);
+		fclose(kfp);
+	}
+	if (wordfile != NULL) {
+		if ((kfp = fopen(wordfile, "r")) == NULL)
+			err(1, "%s", wordfile);
+		readwords(kfp, wordfile);
 		fclose(kfp);
 	}
 	if (iflag)
@@ -298,6 +315,42 @@ readkeep(FILE *fp, const char *path)
 		}
 		if (lookup(kept, p) == NULL)
 			insert(kept, p, "");
+	}
+	free(line);
+	if (ferror(fp))
+		err(1, "%s", path);
+}
+
+/*
+ * One word per line, of letters and digits only, to be replaced
+ * wherever it appears as a whole word. # starts a comment.
+ */
+static void
+readwords(FILE *fp, const char *path)
+{
+	char	*line = NULL, *p, *q;
+	size_t	 linesize = 0, lineno = 0;
+	ssize_t	 linelen;
+
+	while ((linelen = getline(&line, &linesize, fp)) != -1) {
+		lineno++;
+		if ((p = strchr(line, '#')) != NULL)
+			*p = '\0';
+		for (p = line; *p == ' ' || *p == '\t'; p++)
+			continue;
+		for (q = p + strlen(p); q > p && isspace((unsigned char)q[-1]);
+		    q--)
+			continue;
+		*q = '\0';
+		if (*p == '\0')
+			continue;
+		for (q = p; *q != '\0'; q++)
+			if (!isalnum((unsigned char)*q))
+				errx(1, "%s:%zu: not a word of letters and "
+				    "digits: %s", path, lineno, p);
+		lower(p);
+		if (lookup(words, p) == NULL)
+			insert(words, p, "");
 	}
 	free(line);
 	if (ferror(fp))
@@ -794,8 +847,13 @@ dobare(const char *d, size_t dlen)
 }
 
 /*
- * IP addresses, with -i, by Crypto-PAn: J. Xu, J. Fan, M. Ammar and
- * S. Moon, "Prefix-preserving IP address anonymization", ICNP 2002.
+ * IP addresses, with -i, by Crypto-PAn, as described in J. Xu, J. Fan,
+ * M. H. Ammar and S. B. Moon, "Prefix-Preserving IP Address
+ * Anonymization: Measurement-based Security Evaluation and a New
+ * Cryptography-based Scheme", ICNP 2002. This is a clean-room
+ * implementation written from the paper alone, and is not derived
+ * from any other implementation; see README.md.
+ *
  * Bit i of the output is bit i of the input exclusive-ored with the
  * first bit of AES of a block holding the first i input bits followed
  * by a secret pad, so two addresses that share their first n bits come
@@ -964,15 +1022,91 @@ doip6(const char *s, size_t len, size_t i)
 }
 
 /*
+ * With -W, write a run, replacing any of the listed words in it. A word
+ * is a maximal stretch of letters and digits, so "weka" is found in
+ * "weka-rsa" and "weka_ed25519" but not in "wekas". Each becomes a noun
+ * chosen by the HMAC of the word.
+ */
+static void
+emitwords(const char *s, size_t len)
+{
+	char		 word[NAME_MAX_], pseudo[NAME_MAX_ + 8], out[NAME_MAX_];
+	unsigned char	 md[32];
+	size_t		 i = 0, j;
+
+	if (!wflag) {
+		emit(s, len);
+		return;
+	}
+	while (i < len) {
+		if (!isalnum((unsigned char)s[i])) {
+			emitc(s[i++]);
+			continue;
+		}
+		for (j = i; j < len && isalnum((unsigned char)s[j]); j++)
+			continue;
+		if (j - i >= sizeof(word)) {
+			emit(s + i, j - i);
+			i = j;
+			continue;
+		}
+		memcpy(word, s + i, j - i);
+		word[j - i] = '\0';
+		lower(word);
+		if (lookup(words, word) == NULL) {
+			emit(s + i, j - i);
+			i = j;
+			continue;
+		}
+		mac('w', word, "", md);
+		snprintf(out, sizeof(out), "%s", nouns[be64(md) % nnouns]);
+		snprintf(pseudo, sizeof(pseudo), "word:%s", out);
+		if (claim(pseudo, word) == -1) {
+			warnx("pseudonym collision at %s; adding a suffix", out);
+			snprintf(out, sizeof(out), "%s%02x%02x%02x%02x",
+			    nouns[be64(md) % nnouns], md[24], md[25], md[26],
+			    md[27]);
+			snprintf(pseudo, sizeof(pseudo), "word:%s", out);
+			if (claim(pseudo, word) == -1)
+				errx(1, "pseudonym collision at %s", out);
+		}
+		emits(out);
+		i = j;
+	}
+}
+
+/*
+ * The length of the domain name at the start of s, if s is a domain
+ * name followed only by labels of digits, as in report IDs such as
+ * example-corp.nl.1795651200.1795737600; otherwise 0.
+ */
+static size_t
+numerictail(const char *s, size_t len)
+{
+	size_t	 b = len, k;
+
+	for (;;) {
+		for (k = b; k > 0 && isdigit((unsigned char)s[k - 1]); k--)
+			continue;
+		if (k == b || k < 2 || s[k - 1] != '.')
+			return 0;
+		b = k - 1;
+		if (domainlen(s, b, 1) == b)
+			return b;
+	}
+}
+
+/*
  * A run of local-part characters not followed by an address: rewrite
  * it if, less any dots at either end, it is an IPv4 address and -i was
- * given, or a domain name and -d was.
+ * given, or a domain name, perhaps followed by numeric labels, and -d
+ * was. Otherwise write it, less any words listed with -W.
  */
 static void
 dorun(const char *s, size_t len)
 {
 	unsigned char	 a4[4];
-	size_t		 a = 0, b = len;
+	size_t		 a = 0, b = len, d;
 
 	if (dflag || iflag) {
 		while (a < b && s[a] == '.')
@@ -991,8 +1125,14 @@ dorun(const char *s, size_t len)
 			emit(s + b, len - b);
 			return;
 		}
+		if (dflag && b > a && (d = numerictail(s + a, b - a)) > 0) {
+			emit(s, a);
+			dobare(s + a, d);
+			emit(s + a + d, len - a - d);
+			return;
+		}
 	}
-	emit(s, len);
+	emitwords(s, len);
 }
 
 static void
