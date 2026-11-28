@@ -24,6 +24,7 @@
 .Op Fl K Ar keepfile
 .Fl k Ar keyfile
 .Op Fl s Ar suffix
+.Op Fl W Ar wordfile
 .Op Ar
 .Sh DESCRIPTION
 .Nm
@@ -98,6 +99,10 @@ are left alone but some file names may not be.
 Use
 .Fl K
 to keep those.
+A domain name followed only by labels of digits, as in report IDs such
+as
+.Ql example-corp.nl.1795651200.1795737600 ,
+has the domain name replaced and the digits kept.
 .It Fl i
 Replace IPv4 and IPv6 addresses too, using Crypto-PAn, which
 preserves prefixes: two addresses that share their first
@@ -154,6 +159,28 @@ Put pseudonymous domains under
 rather than
 .Ql example.com .
 It must be one of the names reserved by RFC 2606, or a name under one.
+.It Fl W Ar wordfile
+Replace the words listed in
+.Ar wordfile ,
+one to a line, wherever they appear as a whole word of letters and
+digits, for names that are neither addresses nor domain names, such
+as a host name in a DKIM selector.
+Each becomes a noun chosen by the HMAC of the word, so
+.Ql weka-rsa
+might become
+.Ql okapi-rsa .
+Words are compared without regard to case, and match only whole
+words:
+.Ql weka
+is found in
+.Ql weka-rsa
+and
+.Ql weka_ed25519
+but not in
+.Ql wekas .
+Blank lines are ignored, as is anything from a
+.Sq #
+to the end of a line.
 .El
 .Ss What counts as an address
 .Nm

@@ -441,6 +441,59 @@ check "-n follows continuation lines" "cc: $P <$p>,
 X-Note: x,
  Alice <$q>" "$out"
 
+# --- domains followed by numeric labels, with -d ---
+
+d=$(run 'example-corp.nl' -d)
+out=$(run 'Report-ID: example-corp.nl.1795651200.1795737600' -d)
+check "-d replaces a domain before numeric labels" \
+    "Report-ID: $d.1795651200.1795737600" "$out"
+out=$(run 'id example-corp.nl.12.' -d)
+check "-d with one numeric label and a full stop" "id $d.12." "$out"
+for x in 'example-corp.nl.1795651200' 'foo.1' '1.2.3' 'v1.2.3' 'tui.c.1'; do
+	out=$(run "$x")
+	check "numeric labels kept without -d: $x" "$x" "$out"
+done
+for x in 'foo.1' '1.2.3' 'tui.c.1' 'example.com.12' 'nl.1.2' 'example-corp.nlx12'; do
+	out=$(run "$x" -d)
+	check "-d leaves $x alone" "$x" "$out"
+done
+
+# --- words, with -W ---
+
+printf '# hosts\nweka\nKakapo  # test box\n\n' > "$tmp/words"
+w=$(run 'weka' -W "$tmp/words")
+differ "-W replaces a listed word" 'weka' "$w"
+case $w in
+*[!a-z]*|'')
+	notok "-W pseudonym is not one lower-case word: $w" ;;
+*)
+	ok ;;
+esac
+out=$(run '<selector>weka-rsa</selector> <selector>Weka_ed25519</selector>' \
+    -W "$tmp/words")
+check "-W inside hyphenated and underscored words" \
+    "<selector>$w-rsa</selector> <selector>${w}_ed25519</selector>" "$out"
+out=$(run 'wekas weka2 aweka' -W "$tmp/words")
+check "-W matches whole words only" 'wekas weka2 aweka' "$out"
+out=$(run 'weka' -W "$tmp/words")
+check "-W is consistent" "$w" "$out"
+k2=$(run 'kakapo' -W "$tmp/words")
+differ "-W gives different words different pseudonyms" "$w" "$k2"
+out=$(run 'weka-rsa')
+check "words kept without -W" 'weka-rsa' "$out"
+out=$(run 'bob@weka.example-corp.nl' -W "$tmp/words")
+check "-W does not touch replaced addresses" \
+    "$(run 'bob@weka.example-corp.nl')" "$out"
+printf 'weka-rsa\n' > "$tmp/badwords"
+if run 'x' -W "$tmp/badwords" >/dev/null; then
+	notok "-W accepts a word with a hyphen"
+else
+	ok
+fi
+out=$(printf 'weka kakapo\n' | "$tiny" -k "$k" -W "$tmp/words" 2>/dev/null)
+set -- $out
+differ "-W collisions are told apart" "${1-}" "${2-}"
+
 # --- a fixed corpus, to catch any change to the mapping itself ---
 
 "$tui" -d -k "$k" "$here/golden.in" > "$tmp/golden.out" 2>&1
