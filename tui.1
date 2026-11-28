@@ -20,7 +20,7 @@
 .Nd replace email addresses and domain names with consistent pseudonyms
 .Sh SYNOPSIS
 .Nm tui
-.Op Fl cdi
+.Op Fl cdin
 .Op Fl K Ar keepfile
 .Fl k Ar keyfile
 .Op Fl s Ar suffix
@@ -111,6 +111,27 @@ Addresses in RFC 6890's special-purpose ranges, such as private,
 loopback, link-local, multicast and documentation addresses, are
 left alone, as are dotted quads with leading zeros.
 IPv6 addresses are written in the form RFC 5952 recommends.
+.It Fl n
+Replace display names too, with one made from the address's
+pseudonym, so that
+.Ql Bob Smith <bob@example-corp.nl>
+becomes something like
+.Ql Reuben Sail <reuben.sail@chocolate-bun-adze.example.com> .
+Only header fields that hold addresses are looked at:
+From, To, Cc, Bcc, Reply-To, Sender, their Resent- forms,
+Mail-Followup-To, Mail-Reply-To, Disposition-Notification-To and
+X-Original-From, and lines continuing them.
+There, the words before an address in angle brackets, back to the
+previous
+.Sq \&: ,
+.Sq \&,
+or
+.Sq \&; ,
+are replaced, as is a comment in parentheses just after an
+address.
+Names elsewhere, such as in a message body or a signature, are not
+touched, nor are names on a different line from their address.
+The display name of an address that is kept is kept too.
 .It Fl K Ar keepfile
 Leave alone the names listed in
 .Ar keepfile ,
@@ -169,6 +190,11 @@ $ cat keep
 google.com
 outlook.com
 $ tui -di -K keep -k ~/.tui.key report.xml > report-anon.xml
+.Ed
+.Pp
+Replace the addresses and display names in a saved message:
+.Bd -literal -offset indent
+$ tui -n -k ~/.tui.key message.eml > message-anon.eml
 .Ed
 .Sh SEE ALSO
 .Xr openssl 1

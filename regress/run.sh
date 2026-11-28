@@ -377,6 +377,70 @@ else
 	diff "$here/golden-ip.out" "$tmp/golden-ip.out"
 fi
 
+# --- display names, with -n ---
+
+p=$(run 'bob@example-corp.nl')
+q=$(run 'alice@example-corp.nl')
+# the display name -n should give an address: reuben.sail@... is Reuben Sail
+dn() {
+	l=${1%%@*}
+	first=${l%%.*}
+	rest=${l#*.}
+	printf '%s%s %s%s\n' "$(printf '%s' "$first" | cut -c1 | tr a-z A-Z)" \
+	    "$(printf '%s' "$first" | cut -c2-)" \
+	    "$(printf '%s' "$rest" | cut -c1 | tr a-z A-Z)" \
+	    "$(printf '%s' "$rest" | cut -c2-)"
+}
+P=$(dn "$p")
+Q=$(dn "$q")
+
+out=$(run 'From: Bob Smith <bob@example-corp.nl>')
+check "names kept without -n" "From: Bob Smith <$p>" "$out"
+
+out=$(run 'From: Bob Smith <bob@example-corp.nl>' -n)
+check "-n replaces a display name" "From: $P <$p>" "$out"
+
+out=$(run 'To: "Smith, Bob" <bob@example-corp.nl>, Alice <alice@example-corp.nl>' -n)
+check "-n with quoted names and lists" "To: $P <$p>, $Q <$q>" "$out"
+
+out=$(run 'To: "Bob \"the\" Smith" <bob@example-corp.nl>' -n)
+check "-n with escaped quotes" "To: $P <$p>" "$out"
+
+out=$(run 'To: "a\"b" <bob@example-corp.nl>' -n)
+check "-n with an odd number of quotes" "To: $P <$p>" "$out"
+
+out=$(printf 'To: <alice@example-corp.nl>,\n  =?UTF-8?Q?B=C3=B6b?= <bob@example-corp.nl>\n' |
+    "$tui" -n -k "$k")
+check "-n with an encoded word on a continuation line" "To: <$q>,
+  $P <$p>" "$out"
+
+out=$(run 'Cc: bob@example-corp.nl (Bob Smith), <alice@example-corp.nl>' -n)
+check "-n with an old-style comment" "Cc: $p ($P), <$q>" "$out"
+
+out=$(run 'From: Joe <joe@example.com>' -n)
+check "-n keeps the name of a kept address" 'From: Joe <joe@example.com>' \
+    "$out"
+
+out=$(run 'write to Bob <bob@example-corp.nl> (him)' -n)
+check "-n leaves running text alone" "write to Bob <$p> (him)" "$out"
+
+out=$(run 'To: "Bob <bob@example-corp.nl>' -n)
+check "-n leaves an unbalanced quote alone" "To: \"Bob <$p>" "$out"
+
+out=$(run 'Received: from mx (mx [8.8.8.8]) for <bob@example-corp.nl>; x' -n)
+check "-n leaves trace fields alone" \
+    "Received: from mx (mx [8.8.8.8]) for <$p>; x" "$out"
+
+out=$(run 'Subject: mail from Bob <bob@example-corp.nl>' -n)
+check "-n leaves Subject alone" "Subject: mail from Bob <$p>" "$out"
+
+out=$(printf 'cc: Bob <bob@example-corp.nl>,\n Alice <alice@example-corp.nl>\nX-Note: x,\n Alice <alice@example-corp.nl>\n' |
+    "$tui" -n -k "$k")
+check "-n follows continuation lines" "cc: $P <$p>,
+ $Q <$q>
+X-Note: x,
+ Alice <$q>" "$out"
+
 # --- a fixed corpus, to catch any change to the mapping itself ---
 
 "$tui" -d -k "$k" "$here/golden.in" > "$tmp/golden.out" 2>&1

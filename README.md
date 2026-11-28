@@ -1,10 +1,14 @@
 # tui
 
-tui replaces the email addresses, and optionally the domain names, in
-text with readable pseudonyms under names that RFC 2606 reserves:
+tui replaces the email addresses in text, and optionally the domain
+names, display names and IP addresses, with readable pseudonyms under
+names that RFC 2606 reserves:
 
-    $ echo 'From: Bob <bob@example-corp.nl>' | tui -k ~/.tui.key
-    From: Bob <reuben.sail@chocolate-bun-adze.example.com>
+    $ echo 'From: Bob <bob@example-corp.nl>' | tui -n -k ~/.tui.key
+    From: Reuben Sail <reuben.sail@chocolate-bun-adze.example.com>
+
+Without `-n`, Bob would have stayed Bob: display names are only
+replaced when asked, and only in address header fields.
 
 Your pseudonyms will differ from these: they depend on the key.
 

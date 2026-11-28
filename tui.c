@@ -33,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 #include <openssl/evp.h>
@@ -68,6 +69,9 @@ static size_t		 keylen;
 static int		 cflag;		/* local parts are case-sensitive */
 static int		 dflag;		/* rewrite bare domain names too */
 static int		 iflag;		/* rewrite IP addresses too */
+static int		 nflag;		/* rewrite display names too */
+static char		*obuf;		/* output for the current line */
+static size_t		 olen, ocap;
 static EVP_CIPHER_CTX	*aes;
 static unsigned char	 pad4[16], pad6[16];
 static char		 base[DOMAIN_MAX + 1] = "example.com";
@@ -96,7 +100,15 @@ static int		 islocalc(int);
 static int		 islabelc(int, int);
 static size_t		 domainlen(const char *, size_t, int);
 static int		 validlocal(const char *, size_t);
-static void		 doaddress(const char *, size_t, const char *, size_t);
+static int		 doaddress(const char *, size_t, const char *, size_t,
+			    char *, size_t);
+static void		 emit(const char *, size_t);
+static void		 emitc(int);
+static void		 emits(const char *);
+static int		 isheader(const char *, size_t);
+static void		 displayname(const char *, char *, size_t);
+static void		 rename_phrase(size_t, const char *);
+static size_t		 rename_comment(const char *, size_t, const char *);
 static void		 dobare(const char *, size_t);
 static void		 dorun(const char *, size_t);
 static void		 doline(const char *, size_t);
@@ -114,7 +126,7 @@ static size_t		 doip6(const char *, size_t, size_t);
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: tui [-cdi] [-K keepfile] -k keyfile "
+	fprintf(stderr, "usage: tui [-cdin] [-K keepfile] -k keyfile "
 	    "[-s suffix] [file ...]\n");
 	exit(1);
 }
@@ -130,7 +142,7 @@ main(int argc, char *argv[])
 	if (pledge("stdio rpath unveil", NULL) == -1)
 		err(1, "pledge");
 
-	while ((ch = getopt(argc, argv, "cdiK:k:s:")) != -1) {
+	while ((ch = getopt(argc, argv, "cdinK:k:s:")) != -1) {
 		switch (ch) {
 		case 'c':
 			cflag = 1;
@@ -140,6 +152,9 @@ main(int argc, char *argv[])
 			break;
 		case 'i':
 			iflag = 1;
+			break;
+		case 'n':
+			nflag = 1;
 			break;
 		case 'K':
 			keepfile = optarg;
@@ -210,6 +225,7 @@ main(int argc, char *argv[])
 			fclose(fps[i]);
 	}
 	free(fps);
+	free(obuf);
 
 	if (fflush(stdout) == EOF || ferror(stdout))
 		err(1, "stdout");
@@ -566,8 +582,172 @@ validlocal(const char *s, size_t len)
 	return 1;
 }
 
+/*
+ * Output for the current line goes to a buffer, so that -n can go back
+ * and replace a display name once it has found the address after it.
+ */
 static void
-doaddress(const char *l, size_t llen, const char *d, size_t dlen)
+emit(const char *s, size_t n)
+{
+	char	*p;
+	size_t	 cap;
+
+	if (n == 0)
+		return;
+	if (olen + n > ocap) {
+		for (cap = ocap ? ocap : 256; cap < olen + n; cap *= 2)
+			continue;
+		if ((p = realloc(obuf, cap)) == NULL)
+			err(1, NULL);
+		obuf = p;
+		ocap = cap;
+	}
+	memcpy(obuf + olen, s, n);
+	olen += n;
+}
+
+static void
+emitc(int c)
+{
+	char	 ch = c;
+
+	emit(&ch, 1);
+}
+
+static void
+emits(const char *s)
+{
+	emit(s, strlen(s));
+}
+
+/*
+ * Is this line an RFC 5322 header field that holds addresses, such as
+ * From or To, or the continuation of one? Display names are only
+ * replaced there: elsewhere, the words before an address are as likely
+ * to be a sentence, or a Received trace, as a name.
+ */
+static int
+isheader(const char *s, size_t len)
+{
+	static const char *const fields[] = {
+		"from", "to", "cc", "bcc", "reply-to", "sender",
+		"resent-from", "resent-to", "resent-cc", "resent-bcc",
+		"resent-sender", "mail-followup-to", "mail-reply-to",
+		"disposition-notification-to", "x-original-from",
+	};
+	static int	 inaddr;	/* the last field held addresses */
+	size_t		 i, f;
+
+	if (len > 0 && (s[0] == ' ' || s[0] == '\t'))
+		return inaddr;
+	inaddr = 0;
+	for (i = 0; i < len && s[i] > ' ' && s[i] <= '~' && s[i] != ':'; i++)
+		continue;
+	if (i == 0 || i == len || s[i] != ':')
+		return 0;
+	for (f = 0; f < sizeof(fields) / sizeof(fields[0]); f++)
+		if (strlen(fields[f]) == i && strncasecmp(s, fields[f], i) == 0)
+			inaddr = 1;
+	return inaddr;
+}
+
+/*
+ * Turn a pseudonymous local part, such as reuben.sail, into a display
+ * name, Reuben Sail.
+ */
+static void
+displayname(const char *addr, char *out, size_t outsize)
+{
+	size_t	 i;
+	int	 start = 1;
+
+	for (i = 0; i + 1 < outsize && addr[i] != '\0' && addr[i] != '@';
+	    i++) {
+		out[i] = addr[i] == '.' ? ' ' : addr[i];
+		if (start)
+			out[i] = toupper((unsigned char)out[i]);
+		start = addr[i] == '.';
+	}
+	out[i] = '\0';
+}
+
+/*
+ * With -n, the address just written began at obuf[at] and was preceded
+ * by '<'. Replace the phrase before the '<', back to the previous ':',
+ * ',' or ';' or the start of the line, skipping over quoted strings,
+ * with name.
+ */
+static void
+rename_phrase(size_t at, const char *name)
+{
+	char	*tail;
+	size_t	 lt, end, start, taillen;
+
+	if (at == 0 || obuf[at - 1] != '<')
+		return;
+	lt = at - 1;
+	for (end = lt; end > 0 && (obuf[end - 1] == ' ' ||
+	    obuf[end - 1] == '\t'); end--)
+		continue;
+	for (start = end; start > 0; start--) {
+		if (obuf[start - 1] == '"') {
+			for (start--; start > 0 && !(obuf[start - 1] == '"' &&
+			    (start < 2 || obuf[start - 2] != '\\')); start--)
+				continue;
+			if (start == 0)
+				return;	/* unbalanced: leave it */
+			continue;
+		}
+		if (strchr(":,;<>", obuf[start - 1]) != NULL)
+			break;
+	}
+	while (start < end && (obuf[start] == ' ' || obuf[start] == '\t'))
+		start++;
+	if (start == end)
+		return;
+
+	taillen = olen - end;
+	if ((tail = malloc(taillen)) == NULL)
+		err(1, NULL);
+	memcpy(tail, obuf + end, taillen);
+	olen = start;
+	emits(name);
+	emit(tail, taillen);
+	free(tail);
+}
+
+/*
+ * With -n, replace a comment holding a display name just after an
+ * address, as in bob@example-corp.nl (Bob Smith). Returns how much of
+ * s it used.
+ */
+static size_t
+rename_comment(const char *s, size_t len, const char *name)
+{
+	size_t	 i, j;
+
+	for (i = 0; i < len && (s[i] == ' ' || s[i] == '\t'); i++)
+		continue;
+	if (i == len || s[i] != '(')
+		return 0;
+	for (j = i + 1; j < len && s[j] != ')' && s[j] != '('; j++)
+		continue;
+	if (j == len || s[j] != ')')
+		return 0;
+	emit(s, i);
+	emitc('(');
+	emits(name);
+	emitc(')');
+	return j + 1;
+}
+
+/*
+ * Write the replacement for an address. Returns 1 and puts its display
+ * name in name if it was replaced, 0 if it was kept.
+ */
+static int
+doaddress(const char *l, size_t llen, const char *d, size_t dlen,
+    char *name, size_t namesize)
 {
 	char	 local[LOCAL_MAX + 1], domain[DOMAIN_MAX + 1];
 	char	 addr[LOCAL_MAX + 1 + DOMAIN_MAX + 1];
@@ -585,14 +765,16 @@ doaddress(const char *l, size_t llen, const char *d, size_t dlen)
 
 	if (suffixin(domain, 0) || suffixin(domain, 1) ||
 	    lookup(kept, addr) != NULL) {
-		fwrite(l, 1, llen, stdout);
-		putchar('@');
-		fwrite(d, 1, dlen, stdout);
-		return;
+		emit(l, llen);
+		emitc('@');
+		emit(d, dlen);
+		return 0;
 	}
 	mapdomain(domain, pdomain, sizeof(pdomain));
 	maplocal(local, domain, pdomain, out, sizeof(out));
-	fputs(out, stdout);
+	emits(out);
+	displayname(out, name, namesize);
+	return 1;
 }
 
 static void
@@ -604,11 +786,11 @@ dobare(const char *d, size_t dlen)
 	domain[dlen] = '\0';
 	lower(domain);
 	if (suffixin(domain, 0) || suffixin(domain, 1)) {
-		fwrite(d, 1, dlen, stdout);
+		emit(d, dlen);
 		return;
 	}
 	mapdomain(domain, out, sizeof(out));
-	fputs(out, stdout);
+	emits(out);
 }
 
 /*
@@ -738,13 +920,13 @@ doip(int af, const char *s, size_t len, unsigned char *a)
 		err(1, "inet_ntop");
 	if ((af == AF_INET ? special4(a) : special6(a)) ||
 	    lookup(kept, buf) != NULL) {
-		fwrite(s, 1, len, stdout);
+		emit(s, len);
 		return;
 	}
 	cryptopan(a, af == AF_INET ? 4 : 16, af == AF_INET ? pad4 : pad6);
 	if (inet_ntop(af, a, buf, sizeof(buf)) == NULL)
 		err(1, "inet_ntop");
-	fputs(buf, stdout);
+	emits(buf);
 }
 
 /*
@@ -798,26 +980,29 @@ dorun(const char *s, size_t len)
 		while (b > a && s[b - 1] == '.')
 			b--;
 		if (iflag && b > a && parse4(s + a, b - a, a4)) {
-			fwrite(s, 1, a, stdout);
+			emit(s, a);
 			doip(AF_INET, s + a, b - a, a4);
-			fwrite(s + b, 1, len - b, stdout);
+			emit(s + b, len - b);
 			return;
 		}
 		if (dflag && b > a && domainlen(s + a, b - a, 1) == b - a) {
-			fwrite(s, 1, a, stdout);
+			emit(s, a);
 			dobare(s + a, b - a);
-			fwrite(s + b, 1, len - b, stdout);
+			emit(s + b, len - b);
 			return;
 		}
 	}
-	fwrite(s, 1, len, stdout);
+	emit(s, len);
 }
 
 static void
 doline(const char *s, size_t len)
 {
-	size_t	 i = 0, j, a, dlen;
+	char	 name[NAME_MAX_];
+	size_t	 i = 0, j, a, dlen, at;
+	int	 header = nflag && isheader(s, len);
 
+	olen = 0;
 	while (i < len) {
 		if (iflag && (isxdigit((unsigned char)s[i]) || s[i] == ':') &&
 		    (dlen = doip6(s, len, i)) > 0) {
@@ -825,7 +1010,7 @@ doline(const char *s, size_t len)
 			continue;
 		}
 		if (!islocalc((unsigned char)s[i])) {
-			putchar(s[i++]);
+			emitc(s[i++]);
 			continue;
 		}
 		for (j = i; j < len && islocalc((unsigned char)s[j]); j++)
@@ -835,15 +1020,23 @@ doline(const char *s, size_t len)
 				continue;
 			dlen = domainlen(s + j + 1, len - j - 1, 0);
 			if (dlen > 0 && validlocal(s + a, j - a)) {
-				fwrite(s + i, 1, a - i, stdout);
-				doaddress(s + a, j - a, s + j + 1, dlen);
-				i = j + 1 + dlen;
+				emit(s + i, a - i);
+				at = olen;
+				if (doaddress(s + a, j - a, s + j + 1, dlen,
+				    name, sizeof(name)) && header) {
+					rename_phrase(at, name);
+					i = j + 1 + dlen;
+					i += rename_comment(s + i, len - i, name);
+				} else
+					i = j + 1 + dlen;
 				continue;
 			}
 		}
 		dorun(s + i, j - i);
 		i = j;
 	}
+	if (olen > 0 && fwrite(obuf, 1, olen, stdout) != olen)
+		err(1, "stdout");
 }
 
 static void
