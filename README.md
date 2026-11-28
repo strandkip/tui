@@ -16,6 +16,9 @@ guessing. Addresses at the same domain stay at the same pseudonymous
 domain, and subdomains stay under their parent's pseudonym, so the
 structure that matters for things like DMARC alignment survives.
 
+With `-i`, IPv4 and IPv6 addresses are replaced too, by Crypto-PAn,
+which keeps addresses in the same network in the same network.
+
 The tūī is a New Zealand bird that does a fine impression of others
 without being any of them.
 

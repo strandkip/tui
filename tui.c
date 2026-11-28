@@ -21,6 +21,10 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
+
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 #include <ctype.h>
 #include <err.h>
@@ -63,6 +67,9 @@ static unsigned char	 key[KEY_MAX + 1];
 static size_t		 keylen;
 static int		 cflag;		/* local parts are case-sensitive */
 static int		 dflag;		/* rewrite bare domain names too */
+static int		 iflag;		/* rewrite IP addresses too */
+static EVP_CIPHER_CTX	*aes;
+static unsigned char	 pad4[16], pad6[16];
 static char		 base[DOMAIN_MAX + 1] = "example.com";
 
 static const char *const reserved[] = {
@@ -94,11 +101,20 @@ static void		 dobare(const char *, size_t);
 static void		 dorun(const char *, size_t);
 static void		 doline(const char *, size_t);
 static void		 dofile(FILE *, const char *);
+static void		 ipinit(void);
+static void		 aesblock(const unsigned char [16], unsigned char [16]);
+static void		 cryptopan(unsigned char *, size_t,
+			    const unsigned char [16]);
+static int		 special4(const unsigned char *);
+static int		 special6(const unsigned char *);
+static int		 parse4(const char *, size_t, unsigned char [4]);
+static void		 doip(int, const char *, size_t, unsigned char *);
+static size_t		 doip6(const char *, size_t, size_t);
 
 static void
 usage(void)
 {
-	fprintf(stderr, "usage: tui [-cd] [-K keepfile] -k keyfile "
+	fprintf(stderr, "usage: tui [-cdi] [-K keepfile] -k keyfile "
 	    "[-s suffix] [file ...]\n");
 	exit(1);
 }
@@ -114,13 +130,16 @@ main(int argc, char *argv[])
 	if (pledge("stdio rpath unveil", NULL) == -1)
 		err(1, "pledge");
 
-	while ((ch = getopt(argc, argv, "cdK:k:s:")) != -1) {
+	while ((ch = getopt(argc, argv, "cdiK:k:s:")) != -1) {
 		switch (ch) {
 		case 'c':
 			cflag = 1;
 			break;
 		case 'd':
 			dflag = 1;
+			break;
+		case 'i':
+			iflag = 1;
 			break;
 		case 'K':
 			keepfile = optarg;
@@ -168,6 +187,8 @@ main(int argc, char *argv[])
 		readkeep(kfp, keepfile);
 		fclose(kfp);
 	}
+	if (iflag)
+		ipinit();
 
 	if ((fps = calloc(argc + 1, sizeof(*fps))) == NULL)
 		err(1, NULL);
@@ -234,9 +255,10 @@ readkey(int fd, const char *path)
 static void
 readkeep(FILE *fp, const char *path)
 {
-	char	*line = NULL, *p, *q;
-	size_t	 linesize = 0;
-	ssize_t	 linelen;
+	char		*line = NULL, *p, *q, buf[INET6_ADDRSTRLEN];
+	unsigned char	 a6[16];
+	size_t		 linesize = 0;
+	ssize_t		 linelen;
 
 	while ((linelen = getline(&line, &linesize, fp)) != -1) {
 		if ((p = strchr(line, '#')) != NULL)
@@ -252,6 +274,12 @@ readkeep(FILE *fp, const char *path)
 		if (*p == '\0')
 			continue;
 		lower(p);
+		/* IPv6 addresses have many spellings; keep the usual one. */
+		if (strchr(p, ':') != NULL && inet_pton(AF_INET6, p, a6) == 1) {
+			if (inet_ntop(AF_INET6, a6, buf, sizeof(buf)) == NULL)
+				err(1, "inet_ntop");
+			p = buf;
+		}
 		if (lookup(kept, p) == NULL)
 			insert(kept, p, "");
 	}
@@ -584,20 +612,198 @@ dobare(const char *d, size_t dlen)
 }
 
 /*
- * A run of local-part characters not followed by an address: with -d,
- * rewrite it if, less any dots at either end, it is a domain name.
+ * IP addresses, with -i, by Crypto-PAn: J. Xu, J. Fan, M. Ammar and
+ * S. Moon, "Prefix-preserving IP address anonymization", ICNP 2002.
+ * Bit i of the output is bit i of the input exclusive-ored with the
+ * first bit of AES of a block holding the first i input bits followed
+ * by a secret pad, so two addresses that share their first n bits come
+ * out sharing exactly their first n bits. The AES key and the pads are
+ * derived from the tui key, so there is still only one secret.
+ */
+static void
+ipinit(void)
+{
+	unsigned char	 md[32];
+
+	mac('a', "", "", md);
+	if ((aes = EVP_CIPHER_CTX_new()) == NULL ||
+	    EVP_EncryptInit_ex(aes, EVP_aes_128_ecb(), NULL, md, NULL) != 1 ||
+	    EVP_CIPHER_CTX_set_padding(aes, 0) != 1)
+		errx(1, "AES setup failed");
+	mac('p', "", "", md);
+	aesblock(md, pad4);
+	mac('q', "", "", md);
+	aesblock(md, pad6);
+}
+
+static void
+aesblock(const unsigned char in[16], unsigned char out[16])
+{
+	int	 len;
+
+	if (EVP_EncryptUpdate(aes, out, &len, in, 16) != 1 || len != 16)
+		errx(1, "AES failed");
+}
+
+static void
+cryptopan(unsigned char *addr, size_t n, const unsigned char pad[16])
+{
+	unsigned char	 in[16], out[16], res[16];
+	size_t		 p, nb, nr;
+
+	memcpy(res, addr, n);
+	for (p = 0; p < n * 8; p++) {
+		nb = p / 8;
+		nr = p % 8;
+		memcpy(in, pad, 16);
+		memcpy(in, addr, nb);
+		if (nr != 0)
+			in[nb] = (addr[nb] & (0xff00 >> nr)) |
+			    (pad[nb] & (0xff >> nr));
+		aesblock(in, out);
+		if (out[0] & 0x80)
+			res[nb] ^= 0x80 >> nr;
+	}
+	memcpy(addr, res, n);
+}
+
+/*
+ * Addresses that identify nobody in particular, and are left alone:
+ * RFC 6890's special-purpose ranges, more or less.
+ */
+static int
+special4(const unsigned char *a)
+{
+	return a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224 ||
+	    (a[0] == 100 && (a[1] & 0xc0) == 64) ||
+	    (a[0] == 169 && a[1] == 254) ||
+	    (a[0] == 172 && (a[1] & 0xf0) == 16) ||
+	    (a[0] == 192 && a[1] == 168) ||
+	    (a[0] == 192 && a[1] == 0 && (a[2] == 0 || a[2] == 2)) ||
+	    (a[0] == 198 && a[1] == 51 && a[2] == 100) ||
+	    (a[0] == 203 && a[1] == 0 && a[2] == 113);
+}
+
+static int
+special6(const unsigned char *a)
+{
+	static const unsigned char	 zero[16];
+	static const unsigned char	 mapped[12] = {
+		0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff
+	};
+
+	return memcmp(a, zero, 15) == 0 ||		/* :: and ::1 */
+	    memcmp(a, mapped, 12) == 0 ||		/* ::ffff:0:0/96 */
+	    (a[0] == 0xfe && (a[1] & 0xc0) == 0x80) ||	/* fe80::/10 */
+	    (a[0] & 0xfe) == 0xfc ||			/* fc00::/7 */
+	    a[0] == 0xff ||				/* ff00::/8 */
+	    (a[0] == 0x20 && a[1] == 0x01 && a[2] == 0x0d &&
+	    a[3] == 0xb8);				/* 2001:db8::/32 */
+}
+
+/*
+ * Parse a dotted quad strictly: four parts of one to three digits, at
+ * most 255, and no leading zeros, which some parsers read as octal.
+ */
+static int
+parse4(const char *s, size_t len, unsigned char a[4])
+{
+	size_t	 i = 0, start;
+	int	 part, v;
+
+	for (part = 0; part < 4; part++) {
+		if (part > 0) {
+			if (i >= len || s[i] != '.')
+				return 0;
+			i++;
+		}
+		start = i;
+		v = 0;
+		while (i < len && i - start < 4 && isdigit((unsigned char)s[i]))
+			v = v * 10 + (s[i++] - '0');
+		if (i == start || i - start > 3 || v > 255 ||
+		    (s[start] == '0' && i - start > 1))
+			return 0;
+		a[part] = v;
+	}
+	return i == len;
+}
+
+static void
+doip(int af, const char *s, size_t len, unsigned char *a)
+{
+	char	 buf[INET6_ADDRSTRLEN];
+
+	if (inet_ntop(af, a, buf, sizeof(buf)) == NULL)
+		err(1, "inet_ntop");
+	if ((af == AF_INET ? special4(a) : special6(a)) ||
+	    lookup(kept, buf) != NULL) {
+		fwrite(s, 1, len, stdout);
+		return;
+	}
+	cryptopan(a, af == AF_INET ? 4 : 16, af == AF_INET ? pad4 : pad6);
+	if (inet_ntop(af, a, buf, sizeof(buf)) == NULL)
+		err(1, "inet_ntop");
+	fputs(buf, stdout);
+}
+
+/*
+ * With -i, is there an IPv6 address at s[i]? If so, write its
+ * replacement and return its length; otherwise return 0.
+ */
+static size_t
+doip6(const char *s, size_t len, size_t i)
+{
+	char		 buf[INET6_ADDRSTRLEN];
+	unsigned char	 a[16];
+	size_t		 j, n;
+	int		 colon = 0;
+
+	if (i > 0 && (isalnum((unsigned char)s[i - 1]) ||
+	    strchr(":._-@", s[i - 1]) != NULL))
+		return 0;
+	for (j = i; j < len && (isxdigit((unsigned char)s[j]) ||
+	    s[j] == ':' || s[j] == '.'); j++)
+		colon |= s[j] == ':';
+	while (j > i && s[j - 1] == '.')
+		j--;
+	if (j - i >= 2 && s[j - 1] == ':' && s[j - 2] != ':')
+		j--;
+	n = j - i;
+	if (!colon || n >= sizeof(buf) ||
+	    (j < len && (isalnum((unsigned char)s[j]) || s[j] == '_')))
+		return 0;
+	memcpy(buf, s + i, n);
+	buf[n] = '\0';
+	if (inet_pton(AF_INET6, buf, a) != 1)
+		return 0;
+	doip(AF_INET6, s + i, n, a);
+	return n;
+}
+
+/*
+ * A run of local-part characters not followed by an address: rewrite
+ * it if, less any dots at either end, it is an IPv4 address and -i was
+ * given, or a domain name and -d was.
  */
 static void
 dorun(const char *s, size_t len)
 {
-	size_t	 a = 0, b = len;
+	unsigned char	 a4[4];
+	size_t		 a = 0, b = len;
 
-	if (dflag) {
+	if (dflag || iflag) {
 		while (a < b && s[a] == '.')
 			a++;
 		while (b > a && s[b - 1] == '.')
 			b--;
-		if (b > a && domainlen(s + a, b - a, 1) == b - a) {
+		if (iflag && b > a && parse4(s + a, b - a, a4)) {
+			fwrite(s, 1, a, stdout);
+			doip(AF_INET, s + a, b - a, a4);
+			fwrite(s + b, 1, len - b, stdout);
+			return;
+		}
+		if (dflag && b > a && domainlen(s + a, b - a, 1) == b - a) {
 			fwrite(s, 1, a, stdout);
 			dobare(s + a, b - a);
 			fwrite(s + b, 1, len - b, stdout);
@@ -613,6 +819,11 @@ doline(const char *s, size_t len)
 	size_t	 i = 0, j, a, dlen;
 
 	while (i < len) {
+		if (iflag && (isxdigit((unsigned char)s[i]) || s[i] == ':') &&
+		    (dlen = doip6(s, len, i)) > 0) {
+			i += dlen;
+			continue;
+		}
 		if (!islocalc((unsigned char)s[i])) {
 			putchar(s[i++]);
 			continue;

@@ -20,7 +20,7 @@
 .Nd replace email addresses and domain names with consistent pseudonyms
 .Sh SYNOPSIS
 .Nm tui
-.Op Fl cd
+.Op Fl cdi
 .Op Fl K Ar keepfile
 .Fl k Ar keyfile
 .Op Fl s Ar suffix
@@ -66,14 +66,16 @@ Domain names and, unless
 is given, local parts are compared without regard to case.
 Pseudonyms are always in lower case.
 .Pp
-Addresses at names that RFC 2606 reserves
-.Pq Ql example , Ql test , Ql invalid , Ql localhost ,
-and
+Addresses at the names that RFC 2606 reserves,
+.Ql example ,
+.Ql test ,
+.Ql invalid ,
+.Ql localhost ,
 .Ql example.com ,
 .Ql example.net
 and
-.Ql example.org
-and names under them, are left alone, so running
+.Ql example.org ,
+and at names under them, are left alone, so running
 .Nm
 over its own output changes nothing.
 .Pp
@@ -96,12 +98,25 @@ are left alone but some file names may not be.
 Use
 .Fl K
 to keep those.
+.It Fl i
+Replace IPv4 and IPv6 addresses too, using Crypto-PAn, which
+preserves prefixes: two addresses that share their first
+.Ar n
+bits give two pseudonyms that share exactly their first
+.Ar n
+bits, so addresses in the same network stay in the same network.
+The key for it is derived from
+.Ar keyfile .
+Addresses in RFC 6890's special-purpose ranges, such as private,
+loopback, link-local, multicast and documentation addresses, are
+left alone, as are dotted quads with leading zeros.
+IPv6 addresses are written in the form RFC 5952 recommends.
 .It Fl K Ar keepfile
 Leave alone the names listed in
 .Ar keepfile ,
 one to a line.
 A domain name keeps itself and every name and address under it; an
-address keeps only itself.
+address, IPv4 address or IPv6 address keeps only itself.
 Blank lines are ignored, as is anything from a
 .Sq #
 to the end of a line.
@@ -147,16 +162,25 @@ Make a key:
 $ (umask 077 && openssl rand 32 > ~/.tui.key)
 .Ed
 .Pp
-Replace the addresses and domain names in a DMARC report, keeping the
-reporting organisations:
+Replace the addresses, domain names and IP addresses in a DMARC report,
+keeping the reporting organisations:
 .Bd -literal -offset indent
 $ cat keep
 google.com
 outlook.com
-$ tui -d -K keep -k ~/.tui.key report.xml > report-anon.xml
+$ tui -di -K keep -k ~/.tui.key report.xml > report-anon.xml
 .Ed
 .Sh SEE ALSO
 .Xr openssl 1
+.Rs
+.%A J. Xu
+.%A J. Fan
+.%A M. Ammar
+.%A S. Moon
+.%T Prefix-preserving IP address anonymization: measurement-based security evaluation and a new cryptography-based scheme
+.%B Proceedings of the 10th IEEE International Conference on Network Protocols
+.%D 2002
+.Re
 .Rs
 .%A D. Eastlake 3rd
 .%A A. Panitz
@@ -174,7 +198,13 @@ changes every pseudonym.
 Anybody with the key can confirm a guess at what a pseudonym stands
 for, so keep it as carefully as the addresses themselves.
 .Pp
-IP addresses are not touched.
+Pseudonymous IP addresses are ordinary addresses, and some of
+them belong to somebody; unlike pseudonymous domains, they cannot
+be told apart from real ones, and running
+.Nm
+twice with
+.Fl i
+replaces them twice.
 .Pp
 Pseudonymous domains can be longer than the DNS allows, which does not
 matter for text but may for software that checks.

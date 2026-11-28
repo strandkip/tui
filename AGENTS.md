@@ -23,18 +23,23 @@ people taken out. The design is in
 - `regress/run.sh`: the tests, POSIX sh, run by `make test`.
   `regress/tui-tiny` is tui built with one-word lists, so that every
   pseudonym collides and the collision code gets exercised.
+- `regress/golden.in`, `regress/golden-ip.in`: fixed corpora whose
+  output must not change; see below.
 
 ## Things to know
 
 - **The mapping is a compatibility promise.** Any change to the word
   lists, to what goes into the HMAC, or to how words are picked changes
   every pseudonym, and breaks comparisons with corpora pseudonymised
-  before. `regress/golden.out` exists to catch that: if it changes,
+  before. The golden outputs exist to catch that: if one changes,
   that is a decision for the maintainer, not a fixture to regenerate.
 - The test key in `regress/key` is public on purpose. Real keys never
   go into any repository.
 - Names under RFC 2606 names are left alone, which makes tui
-  idempotent. Keep it that way.
+  idempotent for names and addresses. Keep it that way. IP addresses
+  under `-i` cannot be, because no reserved range is big enough.
+- The Crypto-PAn code is written from the paper. cryptopANT is
+  GPL-2.0-only: do not copy from it or adapt its code.
 - Word picks use a 64-bit value modulo the list length; the bias is
   negligible at these sizes, and the lists need not be a power of two.
 

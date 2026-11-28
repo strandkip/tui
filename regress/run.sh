@@ -282,6 +282,101 @@ d1=${1-}
 d2=${2-}
 differ "colliding domains are told apart" "${d1#*@}" "${d2#*@}"
 
+# --- IP addresses, with -i ---
+
+# common4 a b: the number of leading bits two IPv4 addresses share
+common4() {
+	oldifs=$IFS
+	IFS=.
+	set -- $1 $2
+	IFS=$oldifs
+	x=$(( ($1 << 24 | $2 << 16 | $3 << 8 | $4) ^
+	    ($5 << 24 | $6 << 16 | $7 << 8 | $8) ))
+	bits=32
+	while [ "$x" -ne 0 ]; do
+		x=$((x >> 1))
+		bits=$((bits - 1))
+	done
+	echo "$bits"
+}
+
+out=$(run '8.8.8.8')
+check "IPv4 kept without -i" '8.8.8.8' "$out"
+
+a=$(run '8.8.8.8' -i)
+differ "IPv4 replaced with -i" '8.8.8.8' "$a"
+case $a in
+*[!0-9.]*)
+	notok "IPv4 pseudonym is not a dotted quad: $a" ;;
+*.*.*.*)
+	ok ;;
+*)
+	notok "IPv4 pseudonym is not a dotted quad: $a" ;;
+esac
+b=$(run '8.8.8.8' -i)
+check "IPv4 is consistent" "$a" "$b"
+b=$(printf '8.8.8.8\n' | "$tui" -i -k "$tmp/key2")
+differ "IPv4 depends on the key" "$a" "$b"
+
+for pair in '8.8.8.8 8.8.4.4' '8.8.8.8 8.8.8.9' '8.8.8.8 9.8.8.8' \
+    '1.2.3.4 129.2.3.4' '81.2.69.142 81.2.69.160'; do
+	set -- $pair
+	x=$(run "$1" -i)
+	y=$(run "$2" -i)
+	check "prefix preserved for $1 and $2" "$(common4 "$1" "$2")" \
+	    "$(common4 "$x" "$y")"
+done
+
+out=$(run 'from 8.8.8.8, port 8.8.8.8:53 and 8.8.8.8.' -i)
+check "IPv4 in running text" "from $a, port $a:53 and $a." "$out"
+
+for x in 10.1.2.3 127.0.0.1 172.16.0.1 172.31.255.255 192.168.1.1 \
+    169.254.1.1 100.64.0.1 192.0.2.1 198.51.100.1 203.0.113.1 \
+    224.0.0.1 255.255.255.255 0.0.0.0 \
+    '01.2.3.4' '1.2.3' '1.2.3.4.5' '256.1.1.1' 'v1.2.3.4'; do
+	out=$(run "$x" -i)
+	check "-i leaves $x alone" "$x" "$out"
+done
+out=$(run '172.32.0.1' -i)
+differ "172.32.0.1 is not private" '172.32.0.1' "$out"
+
+a=$(run '2001:4860:4860::8888' -i)
+differ "IPv6 replaced with -i" '2001:4860:4860::8888' "$a"
+b=$(run '2001:4860:4860::8844' -i)
+check "IPv6 prefix preserved" "${a%:*}" "${b%:*}"
+b=$(run '2001:4860:4860:0:0:0:0:8888' -i)
+check "IPv6 forms are compared as addresses" "$a" "$b"
+b=$(run '2001:4860:4860::8888' -i -d)
+check "-d does not disturb IPv6" "$a" "$b"
+
+out=$(run 'at [2001:4860:4860::8888]:53, or 2001:4860:4860::8888.' -i)
+check "IPv6 in running text" "at [$a]:53, or $a." "$out"
+
+for x in '::' '::1' 'fe80::1%eth0' 'fd00::1' 'ff02::1' '2001:db8::1' \
+    '::ffff:8.8.8.8' 'std::cout' '12:30:45' '00:11:22:33:44:55' \
+    'deadbeef' 'cafe:' 'x2001:4860::1' '2001:4860::1x'; do
+	out=$(run "$x" -i)
+	check "-i leaves $x alone" "$x" "$out"
+done
+
+printf '8.8.8.8\n2001:4860:4860:0::8888\n' > "$tmp/keepip"
+out=$(run '8.8.8.8 2001:4860:4860::8888 8.8.4.4' -i -K "$tmp/keepip")
+case $out in
+'8.8.8.8 2001:4860:4860::8888 '*)
+	ok ;;
+*)
+	notok "keep list does not keep IP addresses: $out" ;;
+esac
+check "keep list keeps only what it names" "${out##* }" "$(run 8.8.4.4 -i)"
+
+"$tui" -i -k "$k" "$here/golden-ip.in" > "$tmp/golden-ip.out" 2>&1
+if cmp -s "$here/golden-ip.out" "$tmp/golden-ip.out"; then
+	ok
+else
+	notok "golden IP output changed; diff follows"
+	diff "$here/golden-ip.out" "$tmp/golden-ip.out"
+fi
+
 # --- a fixed corpus, to catch any change to the mapping itself ---
 
 "$tui" -d -k "$k" "$here/golden.in" > "$tmp/golden.out" 2>&1

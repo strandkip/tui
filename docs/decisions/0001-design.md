@@ -50,10 +50,7 @@ LibreSSL in OpenBSD base, so this adds no dependency there.
 
 ## Open
 
-- IP addresses. Mapping into the documentation ranges cannot be
-  consistent for IPv4, which has only 768 such addresses. cryptopANT
-  (Crypto-PAn, from ISI) preserves prefixes and is the likely route,
-  as an optional `-i`, once its licence and LibreSSL build are checked.
+- IP addresses: settled in [0002](0002-ip-addresses.md).
 - Collision resolution depends on input order. A persistent map file
   would fix that, at the cost of keeping data that has to have a
   declared retention.
