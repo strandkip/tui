@@ -1,0 +1,6 @@
+<source_ip>8.8.8.8</source_ip>
+<source_ip>8.8.4.4</source_ip>
+<source_ip>81.2.69.142</source_ip>
+<source_ip>2001:4860:4860::8888</source_ip>
+<source_ip>2a00:1450:4009:81f::200e</source_ip>
+Left alone: 10.0.0.1 192.0.2.1 2001:db8::1 ::1 fe80::1

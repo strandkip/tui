@@ -1,10 +1,14 @@
 # tui
 
-tui replaces the email addresses, and optionally the domain names, in
-text with readable pseudonyms under names that RFC 2606 reserves:
+tui replaces the email addresses in text, and optionally the domain
+names, display names and IP addresses, with readable pseudonyms under
+names that RFC 2606 reserves:
 
-    $ echo 'From: Bob <bob@example-corp.nl>' | tui -k ~/.tui.key
-    From: Bob <reuben.sail@chocolate-bun-adze.example.com>
+    $ echo 'From: Bob <bob@example-corp.nl>' | tui -n -k ~/.tui.key
+    From: Reuben Sail <reuben.sail@chocolate-bun-adze.example.com>
+
+Without `-n`, Bob would have stayed Bob: display names are only
+replaced when asked, and only in address header fields.
 
 Your pseudonyms will differ from these: they depend on the key.
 
@@ -15,6 +19,9 @@ that never leaves your machine, so nobody can work back from them by
 guessing. Addresses at the same domain stay at the same pseudonymous
 domain, and subdomains stay under their parent's pseudonym, so the
 structure that matters for things like DMARC alignment survives.
+
+With `-i`, IPv4 and IPv6 addresses are replaced too, by Crypto-PAn,
+which keeps addresses in the same network in the same network.
 
 The tūī is a New Zealand bird that does a fine impression of others
 without being any of them.
