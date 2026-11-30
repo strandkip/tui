@@ -73,4 +73,5 @@ that of any other implementation.
 
 ISC; see [LICENSE](LICENSE). The code and the word lists were written
 mostly with an AI model. It is not settled whether copyright applies to
-such code; where it does, these are the terms.
+such code. Where it does, these are the terms, and where it does not,
+nothing restricts its use: the end of LICENSE says so.
