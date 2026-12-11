@@ -55,3 +55,8 @@ and run the tests and some random input through it.
 `.github/workflows/test.yml` does all of that on Linux for every push and
 pull request, and builds the word lists with busybox awk. There is no
 OpenBSD job yet: GitHub has no hosted OpenBSD runners.
+
+`.github/workflows/review.yml` has Lumo review each pull request once,
+when it is opened, as strandkip/conventions decision 0011 describes.
+Check each finding against the code and answer it by number before
+changing anything; add the label `review` to ask again.
