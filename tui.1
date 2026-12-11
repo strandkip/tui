@@ -148,6 +148,9 @@ Leave alone the names listed in
 one to a line.
 A domain name keeps itself and every name and address under it; an
 address, IPv4 address or IPv6 address keeps only itself.
+Names and addresses are compared without regard to case, even with
+.Fl c ,
+so that a kept mailbox stays kept however it is spelt.
 Blank lines are ignored, as is anything from a
 .Sq #
 to the end of a line.

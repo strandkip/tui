@@ -76,6 +76,7 @@ static int		 cflag;		/* local parts are case-sensitive */
 static int		 dflag;		/* rewrite bare domain names too */
 static int		 iflag;		/* rewrite IP addresses too */
 static int		 nflag;		/* rewrite display names too */
+static int		 inaddr;	/* -n: the last header field held addresses */
 static int		 wflag;		/* replace listed words too */
 static char		*obuf;		/* output for the current line */
 static size_t		 olen, ocap;
@@ -514,6 +515,13 @@ mapdomain(const char *domain, char *out, size_t outsize)
 			strlcpy(parent, cand, sizeof(parent));
 			continue;
 		}
+		/*
+		 * label[i] points into domain, so it is this label and
+		 * everything to its right: "mail.foo.nl", not "mail".
+		 * The same label under two parents therefore maps to two
+		 * different pseudonyms. (Lumo's review read it the other
+		 * way, which is easy to do; hence this comment.)
+		 */
 		mac('d', label[i], "", md);
 		if (i == (int)n - 2)
 			snprintf(word, sizeof(word), "%s-%s-%s",
@@ -693,7 +701,6 @@ isheader(const char *s, size_t len)
 		"resent-sender", "mail-followup-to", "mail-reply-to",
 		"disposition-notification-to", "x-original-from",
 	};
-	static int	 inaddr;	/* the last field held addresses */
 	size_t		 i, f;
 
 	if (len > 0 && (s[0] == ' ' || s[0] == '\t'))
@@ -914,12 +921,16 @@ cryptopan(unsigned char *addr, size_t n, const unsigned char pad[16])
 
 /*
  * Addresses that identify nobody in particular, and are left alone:
- * RFC 6890's special-purpose ranges, more or less.
+ * RFC 6890's special-purpose ranges. 198.18.0.0/15 (RFC 2544) was
+ * missing until Lumo's review pointed it out, December 2026.
  */
 static int
 special4(const unsigned char *a)
 {
-	return a[0] == 0 || a[0] == 10 || a[0] == 127 || a[0] >= 224 ||
+	return a[0] == 0 || a[0] == 10 || a[0] == 127 ||
+	    (a[0] & 0xf0) == 224 ||			/* multicast, 224/4 */
+	    (a[0] & 0xf0) == 240 ||			/* reserved, 240/4 */
+	    (a[0] == 198 && (a[1] & 0xfe) == 18) ||	/* benchmarking */
 	    (a[0] == 100 && (a[1] & 0xc0) == 64) ||
 	    (a[0] == 169 && a[1] == 254) ||
 	    (a[0] == 172 && (a[1] & 0xf0) == 16) ||
@@ -1191,6 +1202,13 @@ dofile(FILE *fp, const char *path)
 	size_t	 linesize = 0;
 	ssize_t	 linelen;
 
+	/*
+	 * Each file starts afresh: an indented first line is not a
+	 * continuation of the last header field of the file before.
+	 * Lumo (Proton's AI assistant) found this in a review for Joe
+	 * Abley in December 2026.
+	 */
+	inaddr = 0;
 	while ((linelen = getline(&line, &linesize, fp)) != -1)
 		doline(line, linelen);
 	free(line);
