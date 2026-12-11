@@ -51,3 +51,7 @@ Run the tests under `dash` and `bash --posix` as well as `sh`. For
 memory errors, build with `CC=gcc CFLAGS="-g -O1
 -fsanitize=address,undefined" LDFLAGS="-fsanitize=address,undefined"`
 and run the tests and some random input through it.
+
+`.github/workflows/test.yml` does all of that on Linux for every push and
+pull request, and builds the word lists with busybox awk. There is no
+OpenBSD job yet: GitHub has no hosted OpenBSD runners.
