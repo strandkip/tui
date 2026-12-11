@@ -57,6 +57,6 @@ pull request, and builds the word lists with busybox awk. There is no
 OpenBSD job yet: GitHub has no hosted OpenBSD runners.
 
 `.github/workflows/review.yml` has Lumo review each pull request once,
-when it is opened or marked ready, as strandkip/conventions decision 0011 describes.
-Check each finding against the code and answer it by number before
-changing anything; add the label `review` to ask again.
+when it is opened or marked ready, as strandkip/conventions decision
+0011 describes. Check each finding against the code and answer it by
+number before changing anything; add the label `review` to ask again.
