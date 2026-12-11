@@ -147,6 +147,8 @@ for x in noreply@google.com x@mail.google.com Keep.Me@example-corp.nl; do
 done
 out=$(run 'other@example-corp.nl' -K "$tmp/keep")
 differ "keep list keeps only what it names" "other@example-corp.nl" "$out"
+out=$(run 'KEEP.ME@example-corp.nl' -c -K "$tmp/keep")
+check "keep list ignores case even with -c" 'KEEP.ME@example-corp.nl' "$out"
 out=$(run 'x@notgoogle.com' -K "$tmp/keep")
 differ "keep list matches whole labels" "x@notgoogle.com" "$out"
 
@@ -337,13 +339,18 @@ check "IPv4 in running text" "from $a, port $a:53 and $a." "$out"
 
 for x in 10.1.2.3 127.0.0.1 172.16.0.1 172.31.255.255 192.168.1.1 \
     169.254.1.1 100.64.0.1 192.0.2.1 198.51.100.1 203.0.113.1 \
-    224.0.0.1 255.255.255.255 0.0.0.0 \
+    224.0.0.1 239.255.255.255 240.0.0.1 255.255.255.255 0.0.0.0 \
+    198.18.0.1 198.19.255.255 \
     '01.2.3.4' '1.2.3' '1.2.3.4.5' '256.1.1.1' 'v1.2.3.4'; do
 	out=$(run "$x" -i)
 	check "-i leaves $x alone" "$x" "$out"
 done
 out=$(run '172.32.0.1' -i)
 differ "172.32.0.1 is not private" '172.32.0.1' "$out"
+for x in 198.17.255.255 198.20.0.1 223.255.255.255; do
+	out=$(run "$x" -i)
+	differ "$x is not special" "$x" "$out"
+done
 
 a=$(run '2001:4860:4860::8888' -i)
 differ "IPv6 replaced with -i" '2001:4860:4860::8888' "$a"
@@ -444,6 +451,20 @@ out=$(printf 'cc: Bob <bob@example-corp.nl>,\n Alice <alice@example-corp.nl>\nX-
 check "-n follows continuation lines" "cc: $P <$p>,
  $Q <$q>
 X-Note: x,
+ Alice <$q>" "$out"
+
+# Lumo's review (December 2026): continuation state must not carry
+# from one file to the next.
+printf 'To: Bob <bob@example-corp.nl>,\n' > "$tmp/n1"
+printf ' Alice <alice@example-corp.nl> is not a header\n' > "$tmp/n2"
+out=$("$tui" -n -k "$k" "$tmp/n1" "$tmp/n2")
+check "-n starts each file afresh" "To: $P <$p>,
+ Alice <$q> is not a header" "$out"
+
+out=$(printf 'To: Bob <bob@example-corp.nl>,\n\n Alice <alice@example-corp.nl>\n' |
+    "$tui" -n -k "$k")
+check "-n stops at a blank line" "To: $P <$p>,
+
  Alice <$q>" "$out"
 
 # --- domains followed by numeric labels, with -d ---
