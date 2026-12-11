@@ -32,9 +32,7 @@ on:
 jobs:
   review:
     if: github.event.action != 'labeled' || github.event.label.name == 'review'
-    uses: strandkip/conventions/.github/workflows/review.yml@claude/project-thread-nikfz5
-    with:
-      conventions-ref: claude/project-thread-nikfz5
+    uses: strandkip/conventions/.github/workflows/review.yml@main
     permissions:
       contents: read
       pull-requests: write
