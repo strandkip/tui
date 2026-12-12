@@ -117,9 +117,12 @@ bits give two pseudonyms that share exactly their first
 bits, so addresses in the same network stay in the same network.
 The key for it is derived from
 .Ar keyfile .
-Addresses in RFC 6890's special-purpose ranges, such as private,
-loopback, link-local, multicast and documentation addresses, are
-left alone, as are dotted quads with leading zeros.
+Private, loopback, link-local, multicast and documentation addresses
+are left alone, as are IPv4's benchmarking and shared ranges,
+0.0.0.0/8, 192.0.0.0/24, 240.0.0.0/4, the unspecified IPv6 address,
+IPv4-mapped IPv6 addresses and dotted quads with leading zeros.
+Other special-purpose ranges, such as 6to4 and Teredo, which carry a
+real IPv4 address inside them, are replaced like any other address.
 IPv6 addresses are written in the form RFC 5952 recommends.
 .It Fl n
 Replace display names too, with one made from the address's
@@ -201,7 +204,10 @@ hyphens, the last of them two or more letters long.
 That is deliberately less than RFC 5322 allows, so that punctuation
 around an address in running text is not taken as part of it.
 Quoted local parts, address literals and internationalised names are
-not recognised, and are left as they are.
+not recognised, and are left as they are, though with
+.Fl d
+the domain name after such a local part is still replaced, as a bare
+domain name.
 .Ss Collisions
 Two different names may, rarely, hash to the same pseudonym.
 .Nm
