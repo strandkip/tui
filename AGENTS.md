@@ -54,7 +54,9 @@ and run the tests and some random input through it.
 
 `.github/workflows/test.yml` does all of that on Linux for every push and
 pull request, and builds the word lists with busybox awk. There is no
-OpenBSD job yet: GitHub has no hosted OpenBSD runners.
+OpenBSD job yet: GitHub has no hosted OpenBSD runners. Before a release,
+run `make && make test` on OpenBSD by hand, where pledge and unveil are
+real and sh is OpenBSD's own.
 
 `.github/workflows/review.yml` has Lumo review each pull request once,
 when it is opened or marked ready, as strandkip/conventions decision
