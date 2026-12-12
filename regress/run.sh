@@ -194,6 +194,13 @@ done
 out=$(run 'https://www.example-corp.nl/path?q=1' -d)
 check "-d in a URL" "https://$w/path?q=1" "$out"
 
+# A local part tui does not recognise: the domain is still a bare name.
+out=$(run 'a..b@example-corp.nl')
+check "an unrecognised address is left alone" 'a..b@example-corp.nl' "$out"
+out=$(run 'a..b@example-corp.nl' -d)
+check "-d replaces the domain after an unrecognised local part" \
+    "a..b@$d" "$out"
+
 # --- -s ---
 
 out=$(run 'bob@example-corp.nl' -s test)

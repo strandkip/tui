@@ -117,10 +117,10 @@ bits give two pseudonyms that share exactly their first
 bits, so addresses in the same network stay in the same network.
 The key for it is derived from
 .Ar keyfile .
-Private, loopback, link-local, multicast, benchmarking, shared and
-documentation addresses are left alone, as are 0.0.0.0/8,
-192.0.0.0/24, 240.0.0.0/4, the unspecified IPv6 address, IPv4-mapped
-IPv6 addresses and dotted quads with leading zeros.
+Private, loopback, link-local, multicast and documentation addresses
+are left alone, as are IPv4's benchmarking and shared ranges,
+0.0.0.0/8, 192.0.0.0/24, 240.0.0.0/4, the unspecified IPv6 address,
+IPv4-mapped IPv6 addresses and dotted quads with leading zeros.
 Other special-purpose ranges, such as 6to4 and Teredo, which carry a
 real IPv4 address inside them, are replaced like any other address.
 IPv6 addresses are written in the form RFC 5952 recommends.
