@@ -1,0 +1,13 @@
+# What this repository is and where it stands, for its GitHub
+# description and topics and for https://github.com/strandkip. Keep it
+# true: change it in the same pull request as the work that changes it.
+# The keys are described in tools/profile in strandkip/conventions.
+rank: 50
+description: A filter that replaces email addresses, domain names and IP addresses in text with consistent, readable pseudonyms.
+state: working
+note: This was a rabbit hole that came from wanting a test corpus for kotare that didn't violate standards of human decency.
+agents: a filter that replaces email addresses, and optionally domain
+agents: names, display names and IP addresses, with consistent readable
+agents: pseudonyms under RFC 2606 names, keyed with an HMAC secret. For
+agents: sharing mail or DMARC corpora without the people in them. C and
+agents: libcrypto; OpenBSD and Linux.
