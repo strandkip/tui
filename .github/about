@@ -3,7 +3,7 @@
 # true: change it in the same pull request as the work that changes it.
 # The keys are described in tools/profile in strandkip/conventions.
 rank: 50
-description: A filter that replaces email addresses, domain names and IP addresses in text with consistent, readable pseudonyms.
+description: A filter that replaces email addresses in text, and optionally domain names, display names and IP addresses, with consistent, readable pseudonyms.
 state: working
 note: This was a rabbit hole that came from wanting a test corpus for kotare that didn't violate standards of human decency.
 agents: a filter that replaces email addresses, and optionally domain
