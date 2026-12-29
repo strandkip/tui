@@ -53,11 +53,11 @@
 
 #define KEY_MIN		16	/* bytes */
 #define KEY_MAX		1024
-#define LOCAL_MAX	64	/* RFC 5321 */
+#define LOCAL_MAX	1024	/* RFC 5321 says 64, but scrub longer ones too */
 #define DOMAIN_MAX	253
 #define LABEL_MAX	63
 #define LABELS_MAX	127
-#define NAME_MAX_	1024	/* longest pseudonym we build */
+#define NAME_MAX_	8192	/* longest pseudonym we build: 127 labels */
 #define NBUCKETS	65536
 
 struct entry {
@@ -107,7 +107,7 @@ static void		 maplocal(const char *, const char *, const char *,
 static int		 islocalc(int);
 static int		 islabelc(int, int);
 static size_t		 domainlen(const char *, size_t, int);
-static int		 validlocal(const char *, size_t);
+static size_t		 domainend(const char *, size_t, int, size_t *);
 static int		 doaddress(const char *, size_t, const char *, size_t,
 			    char *, size_t);
 static void		 emit(const char *, size_t);
@@ -120,7 +120,8 @@ static size_t		 rename_comment(const char *, size_t, const char *);
 static void		 dobare(const char *, size_t);
 static void		 dorun(const char *, size_t);
 static void		 emitwords(const char *, size_t);
-static size_t		 numerictail(const char *, size_t);
+static size_t		 quad(const char *, size_t, unsigned char [4]);
+static void		 dosegment(const char *, size_t);
 static void		 readwords(FILE *, const char *);
 static void		 doline(const char *, size_t);
 static void		 dofile(FILE *, const char *);
@@ -604,7 +605,7 @@ islabelc(int c, int bare)
  * is none: at least two labels of letters, digits and hyphens (and
  * underscores, if bare), no label starting or ending with a hyphen, and
  * a last label of two or more letters, which rules out IP addresses,
- * version numbers and "e.g".
+ * version numbers and "e.g", or one starting "xn--", as in xn--p1ai.
  */
 static size_t
 domainlen(const char *s, size_t len, int bare)
@@ -629,23 +630,64 @@ domainlen(const char *s, size_t len, int bare)
 	}
 	if (nlabels < 2 || end > DOMAIN_MAX || end - lstart < 2)
 		return 0;
+	if (end - lstart > 4 && strncasecmp(s + lstart, "xn--", 4) == 0)
+		return end;
 	for (j = lstart; j < end; j++)
 		if (!isalpha((unsigned char)s[j]))
 			return 0;
 	return end;
 }
 
-static int
-validlocal(const char *s, size_t len)
+/*
+ * Find a domain name in the stretch of labels that s starts with, and
+ * leave where it starts in start. Returns where it ends, or 0 if there
+ * is none. What follows the last label with '-' or '_' is not part of the
+ * name, as in "corp.nl-2026", nor are labels after it, which must start
+ * with a digit if bare, as in "corp.nl.1795651200". What comes before it
+ * is left out if it cannot be part of a name, such as a leading hyphen.
+ */
+static size_t
+domainend(const char *s, size_t len, int bare, size_t *start)
 {
-	size_t	 i;
+	size_t	 a, b, k, t;
 
-	if (len == 0 || len > LOCAL_MAX || s[0] == '.' || s[len - 1] == '.')
-		return 0;
-	for (i = 1; i < len; i++)
-		if (s[i] == '.' && s[i - 1] == '.')
+	for (b = 0; b < len && (s[b] == '.' ||
+	    islabelc((unsigned char)s[b], 1)); b++)
+		continue;
+	for (;; b = k - 1) {
+		for (k = b; k > 0 && s[k - 1] != '.'; k--)
+			continue;
+		if (b - k > 4 && strncasecmp(s + k, "xn--", 4) == 0)
+			for (t = b; t > k && !isalnum((unsigned char)s[t - 1]);
+			    t--)
+				continue;
+		else
+			for (t = k; t < b && isalpha((unsigned char)s[t]); t++)
+				continue;
+		if (t - k >= 2 && t - k <= LABEL_MAX && (t == b ||
+		    s[t] == '-' || s[t] == '_')) {
+			/* As many labels to the left as can be in a name. */
+			for (*start = k; *start > 1; *start = a) {
+				for (a = *start - 1; a > 0 &&
+				    islabelc((unsigned char)s[a - 1], bare); a--)
+					continue;
+				while (a < *start - 1 && s[a] == '-')
+					a++;
+				if (a == *start - 1 || s[*start - 2] == '-' ||
+				    *start - 1 - a > LABEL_MAX || t - a > DOMAIN_MAX)
+					break;
+				if (a == 0 || s[a - 1] != '.') {
+					*start = a;
+					break;
+				}
+			}
+			if (domainlen(s + *start, t - *start, bare) ==
+			    t - *start)
+				return t;
+		}
+		if (k == 0 || (bare && k < b && !isdigit((unsigned char)s[k])))
 			return 0;
-	return 1;
+	}
 }
 
 /*
@@ -1029,11 +1071,11 @@ static size_t
 parse6(const char *s, size_t len, size_t i, unsigned char *a)
 {
 	char	 buf[INET6_ADDRSTRLEN];
-	size_t	 j, n;
+	size_t	 j, k, n;
 	int	 colon = 0;
 
 	if (i > 0 && (isalnum((unsigned char)s[i - 1]) ||
-	    strchr(":.@", s[i - 1]) != NULL) && !ip6tag(s, i))
+	    strchr(":.", s[i - 1]) != NULL) && !ip6tag(s, i))
 		return 0;
 	for (j = i; j < len && (isxdigit((unsigned char)s[j]) ||
 	    s[j] == ':' || s[j] == '.'); j++)
@@ -1043,8 +1085,19 @@ parse6(const char *s, size_t len, size_t i, unsigned char *a)
 	if (j - i >= 2 && s[j - 1] == ':' && s[j - 2] != ':')
 		j--;
 	n = j - i;
-	if (!colon || n >= sizeof(buf) ||
-	    (j < len && (isalnum((unsigned char)s[j]) || s[j] == '_')))
+	if (!colon)
+		return 0;
+	if (n < sizeof(buf) && (j == len ||
+	    (!isalnum((unsigned char)s[j]) && s[j] != '_'))) {
+		memcpy(buf, s + i, n);
+		buf[n] = '\0';
+		if (inet_pton(AF_INET6, buf, a) == 1)
+			return n;
+	}
+	/* Or all but a port after a dot, as tcpdump(8) writes it. */
+	for (k = j; k > i && s[k - 1] != '.'; k--)
+		continue;
+	if (k == i || (n = k - 1 - i) >= sizeof(buf))
 		return 0;
 	memcpy(buf, s + i, n);
 	buf[n] = '\0';
@@ -1121,24 +1174,25 @@ emitwords(const char *s, size_t len)
 }
 
 /*
- * The length of the domain name at the start of s, if s is a domain
- * name followed only by labels of digits, as in report IDs such as
- * example-corp.nl.1795651200.1795737600; otherwise 0.
+ * The length of the IPv4 address that s is, left in a, less a port after
+ * a fifth dot, as tcpdump(8) writes it; otherwise 0.
  */
 static size_t
-numerictail(const char *s, size_t len)
+quad(const char *s, size_t len, unsigned char a[4])
 {
-	size_t	 b = len, k;
+	size_t	 i = len;
+	int	 port = 0, unit = 1;
 
-	for (;;) {
-		for (k = b; k > 0 && isdigit((unsigned char)s[k - 1]); k--)
-			continue;
-		if (k == b || k < 2 || s[k - 1] != '.')
-			return 0;
-		b = k - 1;
-		if (domainlen(s, b, 1) == b)
-			return b;
+	if (parse4(s, len, a))
+		return len;
+	for (; i > 0 && len - i < 5 && isdigit((unsigned char)s[i - 1]);
+	    i--) {
+		port += (s[i - 1] - '0') * unit;
+		unit *= 10;
 	}
+	if (i == len || i == 0 || s[i - 1] != '.' || port > 65535)
+		return 0;
+	return parse4(s, i - 1, a) ? i - 1 : 0;
 }
 
 /*
@@ -1150,17 +1204,19 @@ static int
 dojoined(const char *s, size_t len)
 {
 	unsigned char	 a4[4];
-	size_t		 i, j;
+	size_t		 i, j, n;
 	int		 found = 0, write;
 
 	for (write = 0; write < 2; write++) {
 		for (i = 0; i < len; i = j + 1) {
 			for (j = i; j < len && s[j] != '-' && s[j] != '_'; j++)
 				continue;
-			if (parse4(s + i, j - i, a4)) {
+			if ((n = quad(s + i, j - i, a4)) > 0) {
 				found = 1;
-				if (write)
-					doip(AF_INET, s + i, j - i, a4);
+				if (write) {
+					doip(AF_INET, s + i, n, a4);
+					emit(s + i + n, j - i - n);
+				}
 			} else if (write)
 				emitwords(s + i, j - i);
 			if (write && j < len)
@@ -1173,44 +1229,57 @@ dojoined(const char *s, size_t len)
 }
 
 /*
- * A piece of a run: rewrite it if, less any dots at either end, it is
- * an IPv4 address and -i was given, or a domain name, perhaps followed
- * by numeric labels, and -d was. Otherwise write it, less any words
- * listed with -W.
+ * Part of a run with no "..", ".-" or "-." in it: with -i, replace IPv4
+ * addresses in it, and with -d a domain name. Write the rest, less any
+ * words listed with -W.
+ */
+static void
+dosegment(const char *s, size_t len)
+{
+	unsigned char	 a4[4];
+	size_t		 start, end, n;
+
+	if (iflag && (n = quad(s, len, a4)) > 0) {
+		doip(AF_INET, s, n, a4);
+		emit(s + n, len - n);
+		return;
+	}
+	if (dflag && (end = domainend(s, len, 1, &start)) > 0) {
+		if (!iflag || !dojoined(s, start))
+			emitwords(s, start);
+		dobare(s + start, end - start);
+		s += end;
+		len -= end;
+	}
+	if (!iflag || !dojoined(s, len))
+		emitwords(s, len);
+}
+
+/*
+ * A piece of a run. A dot next to another dot or a hyphen is not in a
+ * name or an IP address, so it divides the piece into segments.
  */
 static void
 dopiece(const char *s, size_t len)
 {
-	unsigned char	 a4[4];
-	size_t		 a = 0, b = len, d;
+	size_t	 i = 0, j;
 
-	if (dflag || iflag) {
-		while (a < b && s[a] == '.')
-			a++;
-		while (b > a && s[b - 1] == '.')
-			b--;
-		if (iflag && b > a && parse4(s + a, b - a, a4)) {
-			emit(s, a);
-			doip(AF_INET, s + a, b - a, a4);
-			emit(s + b, len - b);
-			return;
-		}
-		if (dflag && b > a && domainlen(s + a, b - a, 1) == b - a) {
-			emit(s, a);
-			dobare(s + a, b - a);
-			emit(s + b, len - b);
-			return;
-		}
-		if (dflag && b > a && (d = numerictail(s + a, b - a)) > 0) {
-			emit(s, a);
-			dobare(s + a, d);
-			emit(s + a + d, len - a - d);
-			return;
-		}
-		if (iflag && dojoined(s, len))
-			return;
+	if (!dflag && !iflag) {
+		emitwords(s, len);
+		return;
 	}
-	emitwords(s, len);
+	while (i < len) {
+		if (s[i] == '.') {
+			emitc(s[i++]);
+			continue;
+		}
+		for (j = i; j < len; j++)
+			if (s[j] == '.' && (j + 1 == len || s[j - 1] == '-' ||
+			    s[j + 1] == '.' || s[j + 1] == '-'))
+				break;
+		dosegment(s + i, j - i);
+		i = j;
+	}
 }
 
 /*
@@ -1237,7 +1306,7 @@ doline(const char *s, size_t len)
 {
 	char		 name[NAME_MAX_];
 	unsigned char	 a6[16];
-	size_t		 i = 0, j, a, dlen, at;
+	size_t		 i = 0, j, a, dlen, at, start;
 	int		 header = nflag && isheader(s, len);
 
 	olen = 0;
@@ -1257,11 +1326,22 @@ doline(const char *s, size_t len)
 			    NULL && parse6(s, len, j, a6) > 0)
 				break;
 		if (j < len && s[j] == '@') {
-			for (a = i; a < j && s[a] == '.'; a++)
+			/*
+			 * The local part, less an ellipsis before it and what
+			 * comes before that. It may break RFC 5321's rules,
+			 * as some real ones do.
+			 */
+			for (a = j; a > i && !(a - i >= 3 &&
+			    strncmp(s + a - 3, "...", 3) == 0); a--)
 				continue;
-			dlen = domainlen(s + j + 1, len - j - 1, 0);
-			if (dlen > 0 && validlocal(s + a, j - a)) {
-				emit(s + i, a - i);
+			while (a < j && s[a] == '.')
+				a++;
+			dlen = domainend(s + j + 1, len - j - 1, 0, &start);
+			if (dlen > 0 && start == 0 && a < j) {
+				dorun(s + i, a - i);
+				/* Too long to be true: no more of it than fits. */
+				if (j - a > LOCAL_MAX)
+					a = j - LOCAL_MAX;
 				at = olen;
 				if (doaddress(s + a, j - a, s + j + 1, dlen,
 				    name, sizeof(name)) && header) {
