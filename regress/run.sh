@@ -133,7 +133,7 @@ for x in joe@example.com joe@mail.example.net x@example.org \
 done
 
 for x in 'no address here' 'bob@' '@example-corp.nl' 'bob@localhost' \
-    'bob@1.2.3.4' 'bob@foo.c' 'bob@-foo.nl' '.bob.@foo.nl' 'a..b@foo.nl' \
+    'bob@1.2.3.4' 'bob@foo.c' 'bob@-foo.nl' '...@foo.nl' \
     'version 1.2.3' 'e.g. this' 'café'; do
 	out=$(run "$x")
 	check "not an address: $x" "$x" "$out"
@@ -202,11 +202,11 @@ out=$(run 'https://www.example-corp.nl/path?q=1' -d)
 check "-d in a URL" "https://$w/path?q=1" "$out"
 
 # A local part tui does not recognise: the domain is still a bare name.
-out=$(run 'a..b@example-corp.nl')
-check "an unrecognised address is left alone" 'a..b@example-corp.nl' "$out"
-out=$(run 'a..b@example-corp.nl' -d)
+out=$(run '"a b"@example-corp.nl')
+check "an unrecognised address is left alone" '"a b"@example-corp.nl' "$out"
+out=$(run '"a b"@example-corp.nl' -d)
 check "-d replaces the domain after an unrecognised local part" \
-    "a..b@$d" "$out"
+    "\"a b\"@$d" "$out"
 
 # --- -s ---
 
@@ -355,7 +355,7 @@ for x in 10.1.2.3 127.0.0.1 172.16.0.1 172.31.255.255 192.168.1.1 \
     169.254.1.1 100.64.0.1 192.0.2.1 198.51.100.1 203.0.113.1 \
     224.0.0.1 239.255.255.255 240.0.0.1 255.255.255.255 0.0.0.0 \
     198.18.0.1 198.19.255.255 \
-    '01.2.3.4' '1.2.3' '1.2.3.4.5' '256.1.1.1' 'v1.2.3.4'; do
+    '01.2.3.4' '1.2.3' '1.2.3.4.5.6' '1.2.3.4.70000' '256.1.1.1' 'v1.2.3.4'; do
 	out=$(run "$x" -i)
 	check "-i leaves $x alone" "$x" "$out"
 done
@@ -394,6 +394,16 @@ out=$(run '8.8.8.8-2001:4860:4860::8888 host_2001:4860:4860::8888' -i)
 check "IPv6 after - and _" "$v4-$a host_$a" "$out"
 out=$(run '[IPv6:2001:4860:4860::8888] [ipv6:2001:4860:4860::8888]' -i)
 check "an IPv6 address literal" "[IPv6:$a] [ipv6:$a]" "$out"
+a4=$(run '8.8.8.8' -i)
+out=$(run '8.8.8.8.53 > 8.8.8.8.65535: x...8.8.8.8' -i)
+check "a port after a dot" "$a4.53 > $a4.65535: x...$a4" "$out"
+out=$(run 'example-corp.nl-8.8.8.8.53' -d -i)
+check "a name joined to an address" "$d-$a4.53" "$out"
+a=$(run '2001:4860:4860::8888' -i)
+out=$(run '2001:4860:4860::8888.53 > 2001:4860:4860::8888.domain: x' -i)
+check "a port after a dot, IPv6" "$a.53 > $a.domain: x" "$out"
+out=$(run 'root@2001:4860:4860::8888' -i)
+check "IPv6 after @" "root@$a" "$out"
 out=$(run 'v=spf1 ip6:2001:4860:4860::8888 -all' -i)
 check "ip6: in SPF" "v=spf1 ip6:$a -all" "$out"
 out=$(run 'xip6:2001:4860:4860::8888' -i)
@@ -521,6 +531,60 @@ for x in 'foo.1' '1.2.3' 'tui.c.1' 'example.com.12' 'nl.1.2' 'example-corp.nlx12
 	out=$(run "$x" -d)
 	check "-d leaves $x alone" "$x" "$out"
 done
+
+# --- names and addresses with something attached ---
+
+for x in '-2026' '_backup' '-' '--x' '.2026' '.2026-12' '...x' '.-x'; do
+	out=$(run "bob@example-corp.nl$x")
+	check "address before $x" "$p$x" "$out"
+	out=$(run "example-corp.nl$x" -d)
+	check "-d with $x after the name" "$d$x" "$out"
+	out=$(run "x.-example-corp.nl$x" -d)
+	check "-d with $x after and .- before the name" "x.-$d$x" "$out"
+done
+out=$(run 'example-corp.nl..example-corp.nl' -d)
+check "-d on both sides of two dots" "$d..$d" "$out"
+out=$(run 'see...bob@example-corp.nl')
+check "an ellipsis is not part of the address" "see...$p" "$out"
+out=$(run 'example-corp.nl...bob@example-corp.nl' -d)
+check "-d before an ellipsis" "$d...$p" "$out"
+long=$(awk 'BEGIN { while (n++ < 40) printf "zebra." }')
+longer=$(awk 'BEGIN { while (n++ < 400) printf "zebra." }')
+for x in 'zebra..x' 'zebra.' "${long}x" "${longer}x"; do
+	out=$(run "<$x@example-corp.nl>")
+	case $out in
+	*zebra*|*example-corp*)
+		notok "local part that breaks the rules kept: $out" ;;
+	"<"*"@$d>")
+		ok ;;
+	*)
+		notok "local part that breaks the rules: $out" ;;
+	esac
+done
+out=$(run "${longer}example-corp.nl" -d)
+case $out in
+*corp.nl)
+	notok "-d on a name that is too long: $out" ;;
+*)
+	ok ;;
+esac
+out=$(run 'example-corp.xn--p1ai bob@example-corp.xn--p1ai.' -d)
+case $out in
+*corp*|*xn--*)
+	notok "a TLD that starts xn--: $out" ;;
+*)
+	ok ;;
+esac
+out=$(run "$(run 'bob@example-corp.nl-2026 example-corp.nl_x' -d)" -d)
+check "and again changes nothing" "$p-2026 ${d}_x" "$out"
+for x in 'foo.bar.x1' 'a.b.c-d' 'v1.2.3-rc1' '...' '.-.' 'example.com-1'; do
+	out=$(run "$x" -d)
+	check "-d leaves $x alone" "$x" "$out"
+done
+
+x=$(awk 'BEGIN { while (n++ < 120) printf "a." }')
+out=$(run "${x}example-corp.nl" -d | awk '{ print (length($0) > 1000) }')
+check "a name of many labels" 1 "$out"
 
 # --- words, with -W ---
 

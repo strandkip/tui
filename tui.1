@@ -104,10 +104,14 @@ are left alone but some file names may not be.
 Use
 .Fl K
 to keep those.
-A domain name followed only by labels of digits, as in report IDs such
-as
+A domain name followed by labels that start with digits, as in report IDs
+such as
 .Ql example-corp.nl.1795651200.1795737600 ,
-has the domain name replaced and the digits kept.
+or by a hyphen or an underscore and more, as in
+.Ql example-corp.nl-2026
+and
+.Ql example-corp.nl_backup ,
+has the domain name replaced and the rest kept.
 .Ql =
 and
 .Ql %
@@ -123,6 +127,12 @@ bits give two pseudonyms that share exactly their first
 bits, so addresses in the same network stay in the same network.
 The key for it is derived from
 .Ar keyfile .
+A port after a dot, as
+.Xr tcpdump 8
+writes it in
+.Ql 192.0.2.1.53 ,
+is kept, so five numbers joined by dots may be taken for an address and a
+port.
 Private, loopback, link-local, multicast and documentation addresses
 are left alone, as are IPv4's benchmarking and shared ranges,
 0.0.0.0/8, 192.0.0.0/24, 240.0.0.0/4, the unspecified IPv6 address,
@@ -218,7 +228,12 @@ looks for a local part of letters, digits and the characters
 followed by
 .Sq @
 and a domain name of at least two labels of letters, digits and
-hyphens, the last of them two or more letters long.
+hyphens, the last of them two or more letters long, or starting with
+.Ql xn-- .
+What follows that label is not part of the address, as in
+.Ql bob@example-corp.nl-2026 .
+Nor are three or more dots before the local part, or what comes before
+them.
 That is deliberately less than RFC 5322 allows, so that punctuation
 around an address in running text is not taken as part of it.
 Quoted local parts, address literals and internationalised names are
