@@ -1004,19 +1004,36 @@ doip(int af, const char *s, size_t len, unsigned char *a)
 }
 
 /*
- * With -i, is there an IPv6 address at s[i]? If so, write its
- * replacement and return its length; otherwise return 0.
+ * Whether s[i] follows a tag that ends in a colon and comes before an
+ * IPv6 address: "IPv6:" in an address literal, "ip6:" in SPF.
+ */
+static int
+ip6tag(const char *s, size_t i)
+{
+	size_t	 n;
+
+	if (i >= 5 && strncasecmp(s + i - 5, "ipv6:", 5) == 0)
+		n = 5;
+	else if (i >= 4 && strncasecmp(s + i - 4, "ip6:", 4) == 0)
+		n = 4;
+	else
+		return 0;
+	return i == n || !isalnum((unsigned char)s[i - n - 1]);
+}
+
+/*
+ * The length of the IPv6 address at s[i], left in a, or 0 if there is
+ * none.
  */
 static size_t
-doip6(const char *s, size_t len, size_t i)
+parse6(const char *s, size_t len, size_t i, unsigned char *a)
 {
-	char		 buf[INET6_ADDRSTRLEN];
-	unsigned char	 a[16];
-	size_t		 j, n;
-	int		 colon = 0;
+	char	 buf[INET6_ADDRSTRLEN];
+	size_t	 j, n;
+	int	 colon = 0;
 
 	if (i > 0 && (isalnum((unsigned char)s[i - 1]) ||
-	    strchr(":._-@", s[i - 1]) != NULL))
+	    strchr(":.@", s[i - 1]) != NULL) && !ip6tag(s, i))
 		return 0;
 	for (j = i; j < len && (isxdigit((unsigned char)s[j]) ||
 	    s[j] == ':' || s[j] == '.'); j++)
@@ -1031,9 +1048,21 @@ doip6(const char *s, size_t len, size_t i)
 		return 0;
 	memcpy(buf, s + i, n);
 	buf[n] = '\0';
-	if (inet_pton(AF_INET6, buf, a) != 1)
-		return 0;
-	doip(AF_INET6, s + i, n, a);
+	return inet_pton(AF_INET6, buf, a) == 1 ? n : 0;
+}
+
+/*
+ * With -i, is there an IPv6 address at s[i]? If so, write its
+ * replacement and return its length; otherwise return 0.
+ */
+static size_t
+doip6(const char *s, size_t len, size_t i)
+{
+	unsigned char	 a[16];
+	size_t		 n;
+
+	if ((n = parse6(s, len, i, a)) > 0)
+		doip(AF_INET6, s + i, n, a);
 	return n;
 }
 
@@ -1113,13 +1142,44 @@ numerictail(const char *s, size_t len)
 }
 
 /*
- * A run of local-part characters not followed by an address: rewrite
- * it if, less any dots at either end, it is an IPv4 address and -i was
- * given, or a domain name, perhaps followed by numeric labels, and -d
- * was. Otherwise write it, less any words listed with -W.
+ * With -i, write a piece in which IPv4 addresses are joined to other
+ * text by '-' or '_', as in a range, replacing them. Returns 0, having
+ * written nothing, if there are none.
+ */
+static int
+dojoined(const char *s, size_t len)
+{
+	unsigned char	 a4[4];
+	size_t		 i, j;
+	int		 found = 0, write;
+
+	for (write = 0; write < 2; write++) {
+		for (i = 0; i < len; i = j + 1) {
+			for (j = i; j < len && s[j] != '-' && s[j] != '_'; j++)
+				continue;
+			if (parse4(s + i, j - i, a4)) {
+				found = 1;
+				if (write)
+					doip(AF_INET, s + i, j - i, a4);
+			} else if (write)
+				emitwords(s + i, j - i);
+			if (write && j < len)
+				emitc(s[j]);
+		}
+		if (!found)
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * A piece of a run: rewrite it if, less any dots at either end, it is
+ * an IPv4 address and -i was given, or a domain name, perhaps followed
+ * by numeric labels, and -d was. Otherwise write it, less any words
+ * listed with -W.
  */
 static void
-dorun(const char *s, size_t len)
+dopiece(const char *s, size_t len)
 {
 	unsigned char	 a4[4];
 	size_t		 a = 0, b = len, d;
@@ -1147,16 +1207,38 @@ dorun(const char *s, size_t len)
 			emit(s + a + d, len - a - d);
 			return;
 		}
+		if (iflag && dojoined(s, len))
+			return;
 	}
 	emitwords(s, len);
+}
+
+/*
+ * A run of local-part characters not followed by an address. The ones
+ * that cannot be in a name or an IP address divide it into pieces, as
+ * in "d=example.com" and "client-ip=192.0.2.1".
+ */
+static void
+dorun(const char *s, size_t len)
+{
+	size_t	 i, j;
+
+	for (i = 0; i < len; i = j + 1) {
+		for (j = i; j < len && strchr("=%", s[j]) == NULL; j++)
+			continue;
+		dopiece(s + i, j - i);
+		if (j < len)
+			emitc(s[j]);
+	}
 }
 
 static void
 doline(const char *s, size_t len)
 {
-	char	 name[NAME_MAX_];
-	size_t	 i = 0, j, a, dlen, at;
-	int	 header = nflag && isheader(s, len);
+	char		 name[NAME_MAX_];
+	unsigned char	 a6[16];
+	size_t		 i = 0, j, a, dlen, at;
+	int		 header = nflag && isheader(s, len);
 
 	olen = 0;
 	while (i < len) {
@@ -1169,8 +1251,11 @@ doline(const char *s, size_t len)
 			emitc(s[i++]);
 			continue;
 		}
+		/* An IPv6 address starts afresh after "=", as after "-". */
 		for (j = i; j < len && islocalc((unsigned char)s[j]); j++)
-			continue;
+			if (iflag && j > i && strchr("=%-_", s[j - 1]) !=
+			    NULL && parse6(s, len, j, a6) > 0)
+				break;
 		if (j < len && s[j] == '@') {
 			for (a = i; a < j && s[a] == '.'; a++)
 				continue;

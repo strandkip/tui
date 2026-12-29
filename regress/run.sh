@@ -186,6 +186,13 @@ esac
 out=$(run '_dmarc.example-corp.nl' -d)
 check "underscore labels are kept" "_dmarc.$d" "$out"
 
+out=$(run 'dkim=pass header.d=example-corp.nl; d=example-corp.nl' -d)
+check "a domain name after = is replaced" "dkim=pass header.d=$d; d=$d" "$out"
+out=$(run 'a%example-corp.nl' -d)
+check "a domain name after % is replaced" "a%$d" "$out"
+out=$(run 'b=Zm9v+YmFy/x==' -d -i)
+check "base64 is left alone" 'b=Zm9v+YmFy/x==' "$out"
+
 for x in 'tui.c' '1.2.3.4' 'e.g.' 'foo_bar' 'example.com' 'a+b.nl'; do
 	out=$(run "$x" -d)
 	check "-d leaves $x alone" "$x" "$out"
@@ -367,6 +374,30 @@ b=$(run '2001:4860:4860:0:0:0:0:8888' -i)
 check "IPv6 forms are compared as addresses" "$a" "$b"
 b=$(run '2001:4860:4860::8888' -i -d)
 check "-d does not disturb IPv6" "$a" "$b"
+
+v4=$(run '8.8.8.8' -i)
+v4b=$(run '8.8.4.4' -i)
+b=$(run '2001:4860:4860::8844' -i)
+out=$(run 'client-ip=8.8.8.8; ip=8.8.8.8' -i -d)
+check "IPv4 after =" "client-ip=$v4; ip=$v4" "$out"
+out=$(run '8.8.8.8-8.8.4.4' -i)
+check "a range of IPv4 addresses" "$v4-$v4b" "$out"
+out=$(run 'host_8.8.8.8-x' -i)
+check "IPv4 joined to other text" "host_$v4-x" "$out"
+out=$(run 'client-ip=2001:4860:4860::8888;' -i)
+check "IPv6 after =" "client-ip=$a;" "$out"
+out=$(run '2001:4860:4860::8888-2001:4860:4860::8844' -i)
+check "a range of IPv6 addresses" "$a-$b" "$out"
+out=$(run 'a%8.8.8.8 a%2001:4860:4860::8888' -i)
+check "addresses after %" "a%$v4 a%$a" "$out"
+out=$(run '8.8.8.8-2001:4860:4860::8888 host_2001:4860:4860::8888' -i)
+check "IPv6 after - and _" "$v4-$a host_$a" "$out"
+out=$(run '[IPv6:2001:4860:4860::8888] [ipv6:2001:4860:4860::8888]' -i)
+check "an IPv6 address literal" "[IPv6:$a] [ipv6:$a]" "$out"
+out=$(run 'v=spf1 ip6:2001:4860:4860::8888 -all' -i)
+check "ip6: in SPF" "v=spf1 ip6:$a -all" "$out"
+out=$(run 'xip6:2001:4860:4860::8888' -i)
+check "ip6: only as a whole word" 'xip6:2001:4860:4860::8888' "$out"
 
 out=$(run 'at [2001:4860:4860::8888]:53, or 2001:4860:4860::8888.' -i)
 check "IPv6 in running text" "at [$a]:53, or $a." "$out"
