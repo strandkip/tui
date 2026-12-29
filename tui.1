@@ -131,7 +131,9 @@ Other special-purpose ranges, such as 6to4 and Teredo, which carry a
 real IPv4 address inside them, are replaced like any other address.
 IPv6 addresses are written in the form RFC 5952 recommends.
 An address may follow
-.Ql = ,
+.Ql =
+or
+.Ql % ,
 as in
 .Ql client-ip=8.8.8.8 ,
 or stand at either end of a range written with

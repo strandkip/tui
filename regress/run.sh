@@ -388,6 +388,10 @@ out=$(run 'client-ip=2001:4860:4860::8888;' -i)
 check "IPv6 after =" "client-ip=$a;" "$out"
 out=$(run '2001:4860:4860::8888-2001:4860:4860::8844' -i)
 check "a range of IPv6 addresses" "$a-$b" "$out"
+out=$(run 'a%8.8.8.8 a%2001:4860:4860::8888' -i)
+check "addresses after %" "a%$v4 a%$a" "$out"
+out=$(run '8.8.8.8-2001:4860:4860::8888 host_2001:4860:4860::8888' -i)
+check "IPv6 after - and _" "$v4-$a host_$a" "$out"
 out=$(run '[IPv6:2001:4860:4860::8888] [ipv6:2001:4860:4860::8888]' -i)
 check "an IPv6 address literal" "[IPv6:$a] [ipv6:$a]" "$out"
 out=$(run 'v=spf1 ip6:2001:4860:4860::8888 -all' -i)
