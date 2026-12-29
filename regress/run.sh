@@ -582,9 +582,16 @@ for x in 'foo.bar.x1' 'a.b.c-d' 'v1.2.3-rc1' '...' '.-.' 'example.com-1'; do
 	check "-d leaves $x alone" "$x" "$out"
 done
 
-x=$(awk 'BEGIN { while (n++ < 120) printf "a." }')
-out=$(run "${x}example-corp.nl" -d | awk '{ print (length($0) > 1000) }')
-check "a name of many labels" 1 "$out"
+x=$(awk 'BEGIN { while (n++ < 115) printf "a." }')
+out=$(run "${x}example-corp.nl" -d)
+case $out in
+a.*|*corp*)
+	notok "a name of many labels kept: $out" ;;
+*."$d")
+	ok ;;
+*)
+	notok "a name of many labels: $out" ;;
+esac
 
 # --- words, with -W ---
 
